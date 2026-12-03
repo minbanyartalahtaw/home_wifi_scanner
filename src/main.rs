@@ -1,0 +1,112 @@
+mod app;
+mod net;
+mod oui;
+mod scan;
+mod store;
+mod ui;
+
+use anyhow::Result;
+use app::{App, Detail};
+use futures::StreamExt;
+use ratatui::crossterm::event::{Event as TermEvent, EventStream, KeyCode, KeyEventKind, KeyModifiers};
+use scan::Event;
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+const WIFI_REFRESH: Duration = Duration::from_secs(10);
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    // Detect before touching the terminal so errors print normally.
+    let net = net::detect()?;
+    let app = App::new(net, oui::Oui::load(), store::Store::load());
+
+    let mut terminal = ratatui::init();
+    let res = run(&mut terminal, app).await;
+    ratatui::restore();
+    res
+}
+
+fn refresh_wifi(iface: String, tx: mpsc::UnboundedSender<Option<net::WifiInfo>>) {
+    tokio::task::spawn_blocking(move || {
+        let _ = tx.send(net::wifi(&iface));
+    });
+}
+
+async fn run(terminal: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()> {
+    let (tx, mut rx) = mpsc::unbounded_channel::<Event>();
+    let (wifi_tx, mut wifi_rx) = mpsc::unbounded_channel();
+    let mut keys = EventStream::new();
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    let mut wifi_tick = tokio::time::interval(WIFI_REFRESH);
+    let mut port_task: Option<tokio::task::JoinHandle<()>> = None;
+
+    while !app.quit {
+        if app.rescan_due() {
+            app.start_sweep();
+            tokio::spawn(scan::sweep(app.net.hosts(), app.net.iface.clone(), tx.clone()));
+        }
+        terminal.draw(|f| ui::draw(f, &mut app))?;
+
+        tokio::select! {
+            Some(ev) = rx.recv() => {
+                if let Some(need_names) = app.handle(ev) {
+                    if !need_names.is_empty() {
+                        tokio::spawn(scan::resolve_names(need_names, tx.clone()));
+                    }
+                }
+                // Drain any backlog so a burst of results is one redraw.
+                while let Ok(ev) = rx.try_recv() {
+                    if let Some(need_names) = app.handle(ev)
+                        && !need_names.is_empty()
+                    {
+                        tokio::spawn(scan::resolve_names(need_names, tx.clone()));
+                    }
+                }
+            }
+            Some(w) = wifi_rx.recv() => app.wifi = w,
+            _ = wifi_tick.tick() => refresh_wifi(app.net.iface.clone(), wifi_tx.clone()),
+            _ = tick.tick() => {}
+            Some(Ok(TermEvent::Key(k))) = keys.next() => {
+                if k.kind != KeyEventKind::Press {
+                    continue;
+                }
+                if app.detail.is_some() {
+                    match k.code {
+                        KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => {
+                            app.detail = None;
+                            if let Some(t) = port_task.take() {
+                                t.abort();
+                            }
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+                match k.code {
+                    KeyCode::Char('q') | KeyCode::Esc => app.quit = true,
+                    KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => app.quit = true,
+                    KeyCode::Down | KeyCode::Char('j') => app.move_sel(1),
+                    KeyCode::Up | KeyCode::Char('k') => app.move_sel(-1),
+                    KeyCode::PageDown => app.move_sel(10),
+                    KeyCode::PageUp => app.move_sel(-10),
+                    KeyCode::Home | KeyCode::Char('g') => app.move_sel(-100_000),
+                    KeyCode::End | KeyCode::Char('G') => app.move_sel(100_000),
+                    KeyCode::Char('s') => {
+                        app.sort = app.sort.next();
+                        app.resort();
+                    }
+                    KeyCode::Char('r') if !app.scanning => app.last_scan_start = None,
+                    KeyCode::Enter => {
+                        if let Some(ip) = app.selected_ip() {
+                            app.detail = Some(Detail { ip, open: Vec::new(), done: 0, total: 0, finished: false });
+                            port_task = Some(tokio::spawn(scan::port_scan(ip, tx.clone())));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(())
+}
