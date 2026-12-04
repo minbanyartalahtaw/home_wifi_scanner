@@ -29,6 +29,7 @@ pub struct Device {
     pub mac: Option<String>,
     pub vendor: Option<String>,
     pub hostname: Option<String>,
+    pub nickname: Option<String>,
     pub latency: Option<Duration>,
     pub via: Option<Via>,
     pub online: bool,
@@ -40,6 +41,13 @@ pub struct Device {
     /// a known phone that rotated its MAC.
     pub maybe_new: bool,
     pub role: Role,
+}
+
+impl Device {
+    /// What to call the device: nickname, else hostname.
+    pub fn name(&self) -> Option<&str> {
+        self.nickname.as_deref().or(self.hostname.as_deref())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +77,23 @@ impl SortBy {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputKind {
+    Nickname(Ipv4Addr),
+}
+
+pub struct Input {
+    pub kind: InputKind,
+    pub text: String,
+}
+
+pub enum InputKey {
+    Char(char),
+    Backspace,
+    Submit,
+    Cancel,
+}
+
 pub struct Detail {
     pub ip: Ipv4Addr,
     pub open: Vec<u16>,
@@ -91,6 +116,8 @@ pub struct App {
     pub last_scan_start: Option<Instant>,
     pub last_scan_end: Option<DateTime<Local>>,
     pub detail: Option<Detail>,
+    /// Open text box (nickname editor), if any.
+    pub input: Option<Input>,
     pub warning: Option<String>,
     pub oui: Oui,
     pub store: Store,
@@ -119,6 +146,7 @@ impl App {
             last_scan_start: None,
             last_scan_end: None,
             detail: None,
+            input: None,
             warning: None,
             oui,
             store,
@@ -163,6 +191,7 @@ impl App {
                 Device {
                     ip,
                     vendor: k.vendor.clone().or_else(|| self.oui.vendor(&mac)),
+                    nickname: k.nickname.clone(),
                     mac: Some(mac),
                     hostname: k.hostname.clone(),
                     latency: None,
@@ -171,7 +200,7 @@ impl App {
                     first_seen: k.first_seen,
                     last_seen: Some(k.last_seen),
                     is_new: false,
-            maybe_new: false,
+                    maybe_new: false,
                     role,
                 },
             );
@@ -249,6 +278,7 @@ impl App {
             last_seen: None,
             is_new: false,
             maybe_new: false,
+            nickname: None,
             role,
         });
         d.online = true;
@@ -272,6 +302,7 @@ impl App {
         if d.mac.as_deref() != Some(mac.as_str()) {
             if d.mac.is_some() {
                 d.hostname = None;
+                d.nickname = None;
             }
             d.mac = Some(mac);
             d.vendor = vendor;
@@ -280,6 +311,7 @@ impl App {
                     d.first_seen = k.first_seen;
                     d.is_new = false;
                     d.maybe_new = false;
+                    d.nickname = k.nickname.clone();
                     if d.hostname.is_none() {
                         d.hostname = k.hostname.clone();
                     }
@@ -386,6 +418,7 @@ impl App {
                 last_ip: d.ip.to_string(),
                 hostname: None,
                 vendor: None,
+                nickname: None,
             });
             k.last_seen = now;
             k.last_ip = d.ip.to_string();
@@ -434,6 +467,7 @@ impl App {
         self.store.devices.remove(&old_mac);
         if let Some(k) = self.store.devices.get_mut(&new_mac) {
             k.first_seen = old.first_seen;
+            k.nickname = old.nickname.clone();
         }
         // Drop the stale offline row for the old MAC, if it is listed elsewhere.
         self.devices.retain(|_, x| x.online || x.mac.as_deref() != Some(old_mac.as_str()));
@@ -441,6 +475,50 @@ impl App {
             d.is_new = false;
             d.maybe_new = false;
             d.first_seen = old.first_seen;
+            d.nickname = old.nickname;
+        }
+    }
+
+    /// Start editing the selected device's nickname.
+    pub fn begin_nickname(&mut self) {
+        let Some(ip) = self.selected_ip() else { return };
+        let Some(d) = self.devices.get(&ip) else { return };
+        if d.mac.is_none() {
+            self.warning = Some("can't nickname a device without a known MAC".into());
+            return;
+        }
+        self.input = Some(Input { kind: InputKind::Nickname(ip), text: d.nickname.clone().unwrap_or_default() });
+    }
+
+    /// Set (or clear, if blank) a device's nickname and save it.
+    pub fn set_nickname(&mut self, ip: Ipv4Addr, text: &str) {
+        let name = Some(text.trim().to_string()).filter(|t| !t.is_empty());
+        let Some(d) = self.devices.get_mut(&ip) else { return };
+        let Some(mac) = d.mac.clone() else { return };
+        d.nickname = name.clone();
+        if let Some(k) = self.store.devices.get_mut(&mac) {
+            k.nickname = name;
+            if let Err(e) = self.store.save() {
+                self.warning = Some(format!("could not save devices: {e}"));
+            }
+        }
+    }
+
+    /// Feed a key to the open input box. Returns false when it closed.
+    pub fn input_key(&mut self, key: InputKey) {
+        let Some(input) = self.input.as_mut() else { return };
+        match key {
+            InputKey::Char(c) => input.text.push(c),
+            InputKey::Backspace => {
+                input.text.pop();
+            }
+            InputKey::Cancel => self.input = None,
+            InputKey::Submit => {
+                let Some(input) = self.input.take() else { return };
+                match input.kind {
+                    InputKind::Nickname(ip) => self.set_nickname(ip, &input.text),
+                }
+            }
         }
     }
 
@@ -595,7 +673,7 @@ mod tests {
         let mut store = Store::in_memory(false);
         store.devices.insert(
             PI_MAC.into(),
-            Known { first_seen: old, last_seen: old, last_ip: "192.168.1.35".into(), hostname: Some("pi".into()), vendor: None },
+            Known { first_seen: old, last_seen: old, last_ip: "192.168.1.35".into(), hostname: Some("pi".into()), vendor: None, nickname: None },
         );
         let mut a = app_with(store);
         assert!(!a.devices[&ip(35)].online, "remembered devices start offline");
@@ -611,7 +689,7 @@ mod tests {
         let mut store = Store::in_memory(false);
         let now = Local::now();
         let long_ago = now - chrono::Duration::days(30);
-        let k = |ip: &str, seen| Known { first_seen: seen, last_seen: seen, last_ip: ip.into(), hostname: None, vendor: None };
+        let k = |ip: &str, seen| Known { first_seen: seen, last_seen: seen, last_ip: ip.into(), hostname: None, vendor: None, nickname: None };
         store.devices.insert("aa:00:00:00:00:01".into(), k("10.0.0.5", now));
         store.devices.insert("aa:00:00:00:00:02".into(), k("192.168.1.50", long_ago));
         store.devices.insert("aa:00:00:00:00:03".into(), k("192.168.1.51", now));
@@ -692,7 +770,7 @@ mod tests {
         let mut store = Store::in_memory(false);
         store.devices.insert(
             PHONE_MAC_1.into(),
-            Known { first_seen: old, last_seen: old, last_ip: "192.168.1.33".into(), hostname: Some("Pixel-8.local".into()), vendor: None },
+            Known { first_seen: old, last_seen: old, last_ip: "192.168.1.33".into(), hostname: Some("Pixel-8.local".into()), vendor: None, nickname: None },
         );
         let mut a = app_with(store);
         // Same phone comes back with a new random MAC on a new IP.
@@ -718,5 +796,55 @@ mod tests {
         a.handle(Event::Hostname { ip: ip(44), name: "iPhone.local".into() });
         assert!(a.devices[&ip(44)].maybe_new, "phone 1 is online, so 44 is a different device");
         assert!(a.store.devices.contains_key(PHONE_MAC_1));
+    }
+
+    #[test]
+    fn nickname_is_saved_and_survives_restart() {
+        let mut a = app(true);
+        sweep(&mut a, &[35], &[(35, PI_MAC, true)]);
+        a.table.select(a.order.iter().position(|&o| o == ip(35)));
+        a.begin_nickname();
+        for c in "Media box".chars() {
+            a.input_key(InputKey::Char(c));
+        }
+        a.input_key(InputKey::Submit);
+        assert!(a.input.is_none());
+        assert_eq!(a.devices[&ip(35)].name(), Some("Media box"));
+        assert_eq!(a.store.devices[PI_MAC].nickname.as_deref(), Some("Media box"));
+
+        // A new session with the same store shows the nickname right away.
+        let mut store = Store::in_memory(false);
+        store.devices = a.store.devices.clone();
+        let b = app_with(store);
+        assert_eq!(b.devices[&ip(35)].nickname.as_deref(), Some("Media box"));
+    }
+
+    #[test]
+    fn blank_nickname_clears_and_cancel_keeps() {
+        let mut a = app(true);
+        sweep(&mut a, &[35], &[(35, PI_MAC, true)]);
+        a.set_nickname(ip(35), "Pi");
+        a.table.select(a.order.iter().position(|&o| o == ip(35)));
+        a.begin_nickname();
+        a.input_key(InputKey::Backspace);
+        a.input_key(InputKey::Cancel);
+        assert_eq!(a.devices[&ip(35)].nickname.as_deref(), Some("Pi"), "cancel keeps it");
+        a.begin_nickname();
+        a.input_key(InputKey::Backspace);
+        a.input_key(InputKey::Backspace);
+        a.input_key(InputKey::Submit);
+        assert!(a.devices[&ip(35)].nickname.is_none());
+        assert!(a.store.devices[PI_MAC].nickname.is_none());
+    }
+
+    #[test]
+    fn nickname_needs_a_mac() {
+        let mut a = app(true);
+        a.start_sweep();
+        a.handle(Event::HostUp { ip: ip(50), latency: None, via: Via::Tcp });
+        a.table.select(a.order.iter().position(|&o| o == ip(50)));
+        a.begin_nickname();
+        assert!(a.input.is_none());
+        assert!(a.warning.is_some());
     }
 }

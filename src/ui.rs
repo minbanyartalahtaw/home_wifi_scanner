@@ -1,6 +1,6 @@
 //! Rendering.
 
-use crate::app::{App, Device, Role};
+use crate::app::{App, Device, InputKind, Role};
 use crate::scan::port_name;
 use chrono::Local;
 use ratatui::{
@@ -27,6 +27,25 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     } else if app.detail.is_some() {
         draw_detail(f, app);
     }
+    if app.input.is_some() {
+        draw_input(f, app);
+    }
+}
+
+fn draw_input(f: &mut Frame, app: &App) {
+    let Some(input) = &app.input else { return };
+    let title = match input.kind {
+        InputKind::Nickname(ip) => format!(" Nickname for {ip} "),
+    };
+    let area = centered(f.area(), 50, 3);
+    f.render_widget(Clear, area);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(Color::Cyan))
+        .title(title.bold())
+        .title_bottom(" Enter save · Esc cancel · empty = remove ");
+    let line = Line::from(vec![Span::raw(input.text.clone()), Span::styled("█", Style::new().fg(Color::Cyan))]);
+    f.render_widget(Paragraph::new(line).block(block), area);
 }
 
 fn draw_lock(f: &mut Frame, app: &App) {
@@ -138,7 +157,11 @@ fn row(d: &Device) -> Row<'static> {
         Cell::from(Span::styled(dot, dot_style)),
         Cell::from(d.ip.to_string()),
         Cell::from(Line::from(tags)),
-        Cell::from(d.hostname.clone().unwrap_or_default()),
+        Cell::from(match (&d.nickname, &d.hostname) {
+            (Some(n), _) => Span::styled(n.clone(), Style::new().bold()),
+            (None, Some(h)) => Span::raw(h.clone()),
+            (None, None) => Span::raw(""),
+        }),
         Cell::from(Span::styled(d.vendor.clone().unwrap_or_default(), vendor_style)),
         Cell::from(d.mac.clone().unwrap_or_default()),
         Cell::from(latency),
@@ -150,7 +173,7 @@ fn row(d: &Device) -> Row<'static> {
 
 fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
     let rows: Vec<Row> = app.order.iter().filter_map(|ip| app.devices.get(ip)).map(row).collect();
-    let header = Row::new(["", "IP", "Tag", "Hostname", "Vendor", "MAC", "Latency", "First seen", "Last seen"])
+    let header = Row::new(["", "IP", "Tag", "Name", "Vendor", "MAC", "Latency", "First seen", "Last seen"])
         .style(Style::new().bold().fg(Color::Gray))
         .bottom_margin(0);
     let widths = [
@@ -198,7 +221,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         spans.push(Span::styled(" first run: building device baseline ", Style::new().fg(Color::DarkGray)));
     }
     spans.push(Span::styled(
-        "  ↑↓/jk move · Enter ports · r rescan · s sort · q quit",
+        "  ↑↓/jk move · Enter ports · n nickname · r rescan · s sort · q quit",
         Style::new().fg(Color::DarkGray),
     ));
     f.render_widget(Paragraph::new(Line::from(spans)), area);
@@ -229,6 +252,7 @@ fn draw_detail(f: &mut Frame, app: &App) {
     let get = |f: fn(&Device) -> Option<String>| d.and_then(f).unwrap_or("-".into());
     f.render_widget(
         Paragraph::new(vec![
+            field("Nickname", get(|d| d.nickname.clone())),
             field("Hostname", get(|d| d.hostname.clone())),
             field("Vendor", get(|d| d.vendor.clone())),
             field("MAC", get(|d| d.mac.clone())),

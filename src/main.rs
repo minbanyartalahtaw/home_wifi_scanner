@@ -9,7 +9,7 @@ mod store;
 mod ui;
 
 use anyhow::Result;
-use app::{App, Detail};
+use app::{App, Detail, InputKey};
 use clap::Parser;
 use futures::StreamExt;
 use ratatui::crossterm::event::{Event as TermEvent, EventStream, KeyCode, KeyEventKind, KeyModifiers};
@@ -120,6 +120,16 @@ async fn run(terminal: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()
                     }
                     continue;
                 }
+                if app.input.is_some() {
+                    match k.code {
+                        KeyCode::Char(c) => app.input_key(InputKey::Char(c)),
+                        KeyCode::Backspace => app.input_key(InputKey::Backspace),
+                        KeyCode::Enter => app.input_key(InputKey::Submit),
+                        KeyCode::Esc => app.input_key(InputKey::Cancel),
+                        _ => {}
+                    }
+                    continue;
+                }
                 if app.detail.is_some() {
                     match k.code {
                         KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => {
@@ -146,6 +156,7 @@ async fn run(terminal: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()
                         app.resort();
                     }
                     KeyCode::Char('r') if !app.scanning => app.last_scan_start = None,
+                    KeyCode::Char('n') => app.begin_nickname(),
                     KeyCode::Enter => {
                         if let Some(ip) = app.selected_ip() {
                             app.detail = Some(Detail { ip, open: Vec::new(), done: 0, total: 0, finished: false });

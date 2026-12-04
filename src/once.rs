@@ -13,6 +13,7 @@ struct Row {
     role: Role,
     is_new: bool,
     maybe_new: bool,
+    nickname: Option<String>,
     hostname: Option<String>,
     vendor: Option<String>,
     mac: Option<String>,
@@ -58,6 +59,7 @@ pub async fn run(mut app: App, json: bool) -> Result<()> {
             role: d.role,
             is_new: d.is_new,
             maybe_new: d.maybe_new,
+            nickname: d.nickname.clone(),
             hostname: d.hostname.clone(),
             vendor: d.vendor.clone(),
             mac: d.mac.clone(),
@@ -81,7 +83,7 @@ pub async fn run(mut app: App, json: bool) -> Result<()> {
         app.online_count(),
         rows.len()
     );
-    println!("{:<3}{:<16}{:<8}{:<28}{:<30}{:<19}LATENCY", "", "IP", "TAG", "HOSTNAME", "VENDOR", "MAC");
+    println!("{:<3}{:<16}{:<8}{:<28}{:<30}{:<19}LATENCY", "", "IP", "TAG", "NAME", "VENDOR", "MAC");
     for r in &rows {
         let tag = match r.role {
             Role::Router => "ROUTER",
@@ -96,7 +98,7 @@ pub async fn run(mut app: App, json: bool) -> Result<()> {
             if r.online { "●" } else { "○" },
             r.ip,
             tag,
-            trunc(r.hostname.as_deref().unwrap_or(""), 27),
+            trunc(r.nickname.as_deref().or(r.hostname.as_deref()).unwrap_or(""), 27),
             trunc(r.vendor.as_deref().unwrap_or(""), 29),
             r.mac.as_deref().unwrap_or(""),
             latency

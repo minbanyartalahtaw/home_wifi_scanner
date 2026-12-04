@@ -14,6 +14,9 @@ pub struct Known {
     pub hostname: Option<String>,
     #[serde(default)]
     pub vendor: Option<String>,
+    /// Name the user gave this device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nickname: Option<String>,
 }
 
 #[derive(Debug, Default)]
