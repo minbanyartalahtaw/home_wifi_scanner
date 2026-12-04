@@ -9,7 +9,7 @@ use std::process::Command;
 /// Largest subnet we sweep in full. Anything bigger falls back to our own /24.
 const MAX_PREFIX_FULL_SCAN: u8 = 22;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetInfo {
     pub iface: String,
     pub local_ip: Ipv4Addr,
@@ -137,6 +137,23 @@ pub fn neighbours(iface: &str) -> Vec<(Ipv4Addr, String, bool)> {
             Some((ip, mac, fresh))
         })
         .collect()
+}
+
+/// MAC of the gateway, from the kernel's neighbour table (no packets sent).
+pub fn gateway_mac(iface: &str, gateway: Ipv4Addr) -> Option<String> {
+    let v = ip_json(&["-j", "-4", "neigh", "show", &gateway.to_string(), "dev", iface]).ok()?;
+    v.as_array()?
+        .iter()
+        .find_map(|n| n["lladdr"].as_str().map(str::to_lowercase))
+}
+
+/// Identity of the current network, used for the home-network lock.
+pub fn network_id(net: &NetInfo) -> crate::config::NetworkId {
+    crate::config::NetworkId {
+        ssid: wifi(&net.iface).map(|w| w.ssid),
+        gateway_ip: net.gateway,
+        gateway_mac: net.gateway.and_then(|g| gateway_mac(&net.iface, g)),
+    }
 }
 
 #[derive(Debug, Clone, Default)]

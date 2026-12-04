@@ -1,5 +1,6 @@
 //! Application state and how scan events update it.
 
+use crate::config::{Config, NetworkId};
 use crate::net::{NetInfo, WifiInfo};
 use crate::oui::Oui;
 use crate::scan::{Event, Via};
@@ -88,11 +89,17 @@ pub struct App {
     pub warning: Option<String>,
     pub oui: Oui,
     pub store: Store,
+    pub config: Config,
+    /// Identity of the current network.
+    pub net_id: NetworkId,
+    /// True until the current network is approved. Nothing is sent while locked.
+    pub locked: bool,
     pub quit: bool,
 }
 
 impl App {
-    pub fn new(net: NetInfo, oui: Oui, store: Store) -> Self {
+    pub fn new(net: NetInfo, net_id: NetworkId, oui: Oui, store: Store, config: Config) -> Self {
+        let locked = !config.is_trusted(&net_id);
         let mut app = App {
             net,
             wifi: None,
@@ -109,6 +116,9 @@ impl App {
             warning: None,
             oui,
             store,
+            config,
+            net_id,
+            locked,
             quit: false,
         };
         if app.oui.is_empty() {
@@ -185,7 +195,35 @@ impl App {
     }
 
     pub fn rescan_due(&self) -> bool {
-        !self.scanning && self.last_scan_start.is_none_or(|t| t.elapsed() >= RESCAN_EVERY)
+        !self.locked
+            && !self.scanning
+            && self.last_scan_start.is_none_or(|t| t.elapsed() >= RESCAN_EVERY)
+    }
+
+    /// Approve the current network as home and remember it.
+    pub fn trust_current(&mut self) {
+        if let Err(e) = self.config.trust(self.net_id.clone()) {
+            self.warning = Some(format!("could not save config: {e}"));
+        }
+        self.locked = false;
+    }
+
+    /// Called before each sweep with a fresh detection. If we moved to a
+    /// different network, drop the old view and re-check trust.
+    pub fn network_changed(&mut self, net: NetInfo, id: NetworkId) -> bool {
+        if net == self.net && id.matches(&self.net_id) {
+            return false;
+        }
+        self.net = net;
+        self.locked = !self.config.is_trusted(&id);
+        self.net_id = id;
+        self.devices.clear();
+        self.detail = None;
+        self.wifi = None;
+        self.last_scan_start = None;
+        self.load_known();
+        self.resort();
+        true
     }
 
     fn mark_up(&mut self, ip: Ipv4Addr, latency: Option<Duration>, via: Via) {

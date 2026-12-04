@@ -22,9 +22,35 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     draw_header(f, app, header);
     draw_table(f, app, body);
     draw_status(f, app, status);
-    if app.detail.is_some() {
+    if app.locked {
+        draw_lock(f, app);
+    } else if app.detail.is_some() {
         draw_detail(f, app);
     }
+}
+
+fn draw_lock(f: &mut Frame, app: &App) {
+    let area = centered(f.area(), 72, 9);
+    f.render_widget(Clear, area);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(Color::Yellow))
+        .title(" Not a home network ".bold());
+    let text = vec![
+        Line::from("This network is not marked as home:"),
+        Line::from(app.net_id.describe()).bold().fg(Color::Cyan),
+        Line::from(""),
+        Line::from("Nothing has been scanned. Only scan networks you own"),
+        Line::from("or have permission to scan (not school, work, or public Wi-Fi)."),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(" y ", Style::new().fg(Color::Black).bg(Color::Green).bold()),
+            Span::raw(" it's mine — trust and scan     "),
+            Span::styled(" n ", Style::new().fg(Color::Black).bg(Color::Red).bold()),
+            Span::raw(" quit"),
+        ]),
+    ];
+    f.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }).block(block), area);
 }
 
 fn draw_header(f: &mut Frame, app: &App, area: Rect) {
@@ -153,7 +179,9 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
 
 fn draw_status(f: &mut Frame, app: &App, area: Rect) {
     let mut spans = Vec::new();
-    if app.scanning {
+    if app.locked {
+        spans.push(Span::styled(" Locked: not scanning ", Style::new().fg(Color::Black).bg(Color::Yellow)));
+    } else if app.scanning {
         let (d, t) = app.progress;
         spans.push(Span::styled(format!(" Scanning… {d}/{t} "), Style::new().fg(Color::Black).bg(Color::Cyan)));
     } else {

@@ -1,4 +1,5 @@
 mod app;
+mod config;
 mod net;
 mod oui;
 mod scan;
@@ -19,7 +20,8 @@ const WIFI_REFRESH: Duration = Duration::from_secs(10);
 async fn main() -> Result<()> {
     // Detect before touching the terminal so errors print normally.
     let net = net::detect()?;
-    let app = App::new(net, oui::Oui::load(), store::Store::load());
+    let net_id = net::network_id(&net);
+    let app = App::new(net, net_id, oui::Oui::load(), store::Store::load(), config::Config::load());
 
     let mut terminal = ratatui::init();
     let res = run(&mut terminal, app).await;
@@ -42,6 +44,21 @@ async fn run(terminal: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()
     let mut port_task: Option<tokio::task::JoinHandle<()>> = None;
 
     while !app.quit {
+        if app.rescan_due() {
+            // Re-check which network we are on before sending anything.
+            match net::detect() {
+                Ok(n) => {
+                    let id = net::network_id(&n);
+                    if app.network_changed(n, id) {
+                        refresh_wifi(app.net.iface.clone(), wifi_tx.clone());
+                    }
+                }
+                Err(e) => {
+                    app.warning = Some(format!("network lost: {e}"));
+                    app.last_scan_start = Some(std::time::Instant::now());
+                }
+            }
+        }
         if app.rescan_due() {
             app.start_sweep();
             tokio::spawn(scan::sweep(app.net.hosts(), app.net.iface.clone(), tx.clone()));
@@ -69,6 +86,14 @@ async fn run(terminal: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()
             _ = tick.tick() => {}
             Some(Ok(TermEvent::Key(k))) = keys.next() => {
                 if k.kind != KeyEventKind::Press {
+                    continue;
+                }
+                if app.locked {
+                    match k.code {
+                        KeyCode::Char('y') | KeyCode::Char('Y') => app.trust_current(),
+                        KeyCode::Char('n') | KeyCode::Char('q') | KeyCode::Esc => app.quit = true,
+                        _ => {}
+                    }
                     continue;
                 }
                 if app.detail.is_some() {
