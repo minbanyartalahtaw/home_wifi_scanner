@@ -40,6 +40,12 @@ impl Store {
         }
     }
 
+    /// A store that never touches disk (for tests).
+    #[cfg(test)]
+    pub fn in_memory(first_run: bool) -> Self {
+        Store { devices: BTreeMap::new(), first_run, path: None }
+    }
+
     pub fn save(&self) -> std::io::Result<()> {
         let Some(p) = &self.path else { return Ok(()) };
         if let Some(dir) = p.parent() {

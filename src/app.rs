@@ -427,3 +427,194 @@ impl App {
         self.devices.values().filter(|d| d.online).count()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::net::tests::net24;
+
+    const ROUTER_MAC: &str = "9c:fa:96:38:d3:f8";
+    const PI_MAC: &str = "2c:cf:67:e8:bf:70";
+    const OTHER_MAC: &str = "74:3a:f4:87:6b:ee";
+
+    fn ip(last: u8) -> Ipv4Addr {
+        Ipv4Addr::new(192, 168, 1, last)
+    }
+
+    fn home_id() -> NetworkId {
+        NetworkId {
+            ssid: Some("Home".into()),
+            gateway_ip: Some(ip(1)),
+            gateway_mac: Some(ROUTER_MAC.into()),
+        }
+    }
+
+    fn oui() -> Oui {
+        Oui::from_text("9C-FA-96   (hex)\t\tRouterCo\n2C-CF-67   (hex)\t\tRaspberry Pi\n")
+    }
+
+    fn trusted() -> Config {
+        let mut c = Config::default();
+        c.trust(home_id()).unwrap(); // no path: nothing written
+        c
+    }
+
+    fn app_with(store: Store) -> App {
+        App::new(net24(), home_id(), oui(), store, trusted())
+    }
+
+    fn app(first_run: bool) -> App {
+        app_with(Store::in_memory(first_run))
+    }
+
+    /// Simulate one sweep: `up` answered ping, `neigh` is the ARP table.
+    fn sweep(app: &mut App, up: &[u8], neigh: &[(u8, &str, bool)]) -> Vec<Ipv4Addr> {
+        app.start_sweep();
+        for &h in up {
+            app.handle(Event::HostUp { ip: ip(h), latency: Some(Duration::from_millis(5)), via: Via::Icmp });
+        }
+        let neigh = neigh.iter().map(|&(h, m, f)| (ip(h), m.to_string(), f)).collect();
+        app.handle(Event::SweepDone { neigh }).unwrap()
+    }
+
+    #[test]
+    fn untrusted_network_is_locked_until_approved() {
+        let mut a = App::new(net24(), home_id(), oui(), Store::in_memory(true), Config::default());
+        assert!(a.locked);
+        assert!(!a.rescan_due(), "must not scan while locked");
+        a.trust_current();
+        assert!(!a.locked);
+        assert!(a.rescan_due());
+    }
+
+    #[test]
+    fn sweep_finds_devices_roles_and_vendors() {
+        let mut a = app(true);
+        let need_names = sweep(&mut a, &[1, 35], &[(1, ROUTER_MAC, true), (35, PI_MAC, true)]);
+        assert_eq!(a.online_count(), 3, "router, pi, and this machine");
+        assert_eq!(a.devices[&ip(1)].role, Role::Router);
+        assert_eq!(a.devices[&ip(36)].role, Role::You);
+        assert_eq!(a.devices[&ip(1)].vendor.as_deref(), Some("RouterCo"));
+        assert_eq!(a.devices[&ip(35)].mac.as_deref(), Some(PI_MAC));
+        assert!(need_names.contains(&ip(35)));
+        assert!(!need_names.contains(&ip(36)), "own name comes from /etc/hostname");
+        assert!(!a.scanning);
+    }
+
+    #[test]
+    fn missing_host_goes_offline_but_stays_listed() {
+        let mut a = app(true);
+        sweep(&mut a, &[35], &[(35, PI_MAC, true)]);
+        sweep(&mut a, &[], &[]);
+        let pi = &a.devices[&ip(35)];
+        assert!(!pi.online);
+        assert!(pi.latency.is_none());
+        assert!(pi.last_seen.is_some());
+    }
+
+    #[test]
+    fn arp_only_host_is_online_but_stale_entry_is_not() {
+        let mut a = app(true);
+        sweep(&mut a, &[], &[(35, PI_MAC, true), (40, OTHER_MAC, false)]);
+        assert!(a.devices[&ip(35)].online);
+        assert_eq!(a.devices[&ip(35)].via, Some(Via::Arp));
+        assert!(!a.devices.contains_key(&ip(40)));
+    }
+
+    #[test]
+    fn first_run_marks_nothing_new() {
+        let mut a = app(true);
+        sweep(&mut a, &[35], &[(35, PI_MAC, true)]);
+        assert!(!a.devices[&ip(35)].is_new);
+    }
+
+    #[test]
+    fn unknown_mac_is_new_after_baseline() {
+        let mut a = app(false);
+        sweep(&mut a, &[35], &[(35, PI_MAC, true)]);
+        assert!(a.devices[&ip(35)].is_new);
+        assert!(!a.devices[&ip(36)].is_new, "never flag ourselves");
+    }
+
+    #[test]
+    fn known_mac_keeps_first_seen_and_is_not_new() {
+        let old = Local::now() - chrono::Duration::days(3);
+        let mut store = Store::in_memory(false);
+        store.devices.insert(
+            PI_MAC.into(),
+            Known { first_seen: old, last_seen: old, last_ip: "192.168.1.35".into(), hostname: Some("pi".into()), vendor: None },
+        );
+        let mut a = app_with(store);
+        assert!(!a.devices[&ip(35)].online, "remembered devices start offline");
+        sweep(&mut a, &[35], &[(35, PI_MAC, true)]);
+        let pi = &a.devices[&ip(35)];
+        assert!(pi.online && !pi.is_new);
+        assert_eq!(pi.first_seen, old);
+        assert_eq!(pi.hostname.as_deref(), Some("pi"));
+    }
+
+    #[test]
+    fn remembered_devices_from_other_subnets_or_old_are_hidden() {
+        let mut store = Store::in_memory(false);
+        let now = Local::now();
+        let long_ago = now - chrono::Duration::days(30);
+        let k = |ip: &str, seen| Known { first_seen: seen, last_seen: seen, last_ip: ip.into(), hostname: None, vendor: None };
+        store.devices.insert("aa:00:00:00:00:01".into(), k("10.0.0.5", now));
+        store.devices.insert("aa:00:00:00:00:02".into(), k("192.168.1.50", long_ago));
+        store.devices.insert("aa:00:00:00:00:03".into(), k("192.168.1.51", now));
+        let a = app_with(store);
+        assert_eq!(a.devices.len(), 1);
+        assert!(a.devices.contains_key(&ip(51)));
+    }
+
+    #[test]
+    fn ip_taken_over_by_other_mac_drops_old_name() {
+        let mut a = app(true);
+        sweep(&mut a, &[35], &[(35, PI_MAC, true)]);
+        a.handle(Event::Hostname { ip: ip(35), name: "raspberrypi.local".into() });
+        sweep(&mut a, &[35], &[(35, OTHER_MAC, true)]);
+        let d = &a.devices[&ip(35)];
+        assert_eq!(d.mac.as_deref(), Some(OTHER_MAC));
+        assert!(d.hostname.is_none());
+    }
+
+    #[test]
+    fn hostname_is_saved_to_store_immediately() {
+        let mut a = app(true);
+        sweep(&mut a, &[35], &[(35, PI_MAC, true)]);
+        a.handle(Event::Hostname { ip: ip(35), name: "raspberrypi.local".into() });
+        assert_eq!(a.store.devices[PI_MAC].hostname.as_deref(), Some("raspberrypi.local"));
+    }
+
+    #[test]
+    fn sorting_keeps_the_selected_device() {
+        let mut a = app(true);
+        sweep(&mut a, &[1, 35], &[(1, ROUTER_MAC, true), (35, PI_MAC, true)]);
+        sweep(&mut a, &[35], &[(35, PI_MAC, true)]); // router now offline
+        a.table.select(a.order.iter().position(|&o| o == ip(35)));
+        a.sort = SortBy::Status;
+        a.resort();
+        assert_eq!(*a.order.last().unwrap(), ip(1), "offline sorts last");
+        assert_eq!(a.selected_ip(), Some(ip(35)));
+    }
+
+    #[test]
+    fn switching_network_resets_view_and_relocks() {
+        let mut a = app(true);
+        sweep(&mut a, &[35], &[(35, PI_MAC, true)]);
+        let other = crate::net::build("wlan0".into(), "10.0.0.8".parse().unwrap(), 24, Some("10.0.0.1".parse().unwrap()), None).unwrap();
+        let other_id = NetworkId { ssid: Some("Cafe".into()), gateway_ip: Some("10.0.0.1".parse().unwrap()), gateway_mac: None };
+        assert!(a.network_changed(other, other_id));
+        assert!(a.locked);
+        assert!(a.devices.is_empty());
+        assert!(!a.rescan_due());
+    }
+
+    #[test]
+    fn same_network_is_not_a_change() {
+        let mut a = app(true);
+        assert!(!a.network_changed(net24(), home_id()));
+        assert!(!a.locked);
+    }
+}
