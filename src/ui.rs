@@ -36,6 +36,11 @@ fn draw_input(f: &mut Frame, app: &App) {
     let Some(input) = &app.input else { return };
     let title = match input.kind {
         InputKind::Nickname(ip) => format!(" Nickname for {ip} "),
+        InputKind::Filter => " Filter: IP, name, vendor, MAC ".into(),
+    };
+    let hint = match input.kind {
+        InputKind::Nickname(_) => " Enter save · Esc cancel · empty = remove ",
+        InputKind::Filter => " Enter keep · Esc clear ",
     };
     let area = centered(f.area(), 50, 3);
     f.render_widget(Clear, area);
@@ -43,7 +48,7 @@ fn draw_input(f: &mut Frame, app: &App) {
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(Color::Cyan))
         .title(title.bold())
-        .title_bottom(" Enter save · Esc cancel · empty = remove ");
+        .title_bottom(hint);
     let line = Line::from(vec![Span::raw(input.text.clone()), Span::styled("█", Style::new().fg(Color::Cyan))]);
     f.render_widget(Paragraph::new(line).block(block), area);
 }
@@ -187,12 +192,15 @@ fn draw_table(f: &mut Frame, app: &mut App, area: Rect) {
         Constraint::Length(10),
         Constraint::Length(9),
     ];
-    let title = format!(
+    let mut title = format!(
         " Devices: {} online / {} listed  (sort: {}) ",
         app.online_count(),
         app.devices.len(),
         app.sort.label()
     );
+    if !app.filter.is_empty() {
+        title.push_str(&format!("[filter: \"{}\" — {} shown, Esc clears] ", app.filter, app.order.len()));
+    }
     let table = Table::new(rows, widths)
         .header(header)
         .block(Block::bordered().border_type(BorderType::Rounded).title(title))
@@ -221,7 +229,7 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         spans.push(Span::styled(" first run: building device baseline ", Style::new().fg(Color::DarkGray)));
     }
     spans.push(Span::styled(
-        "  ↑↓/jk move · Enter ports · n nickname · r rescan · s sort · q quit",
+        "  ↑↓/jk move · Enter ports · n nickname · / filter · r rescan · s sort · q quit",
         Style::new().fg(Color::DarkGray),
     ));
     f.render_widget(Paragraph::new(Line::from(spans)), area);

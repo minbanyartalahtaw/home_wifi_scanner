@@ -157,6 +157,8 @@ async fn run(terminal: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()
                     }
                     KeyCode::Char('r') if !app.scanning => app.last_scan_start = None,
                     KeyCode::Char('n') => app.begin_nickname(),
+                    KeyCode::Char('/') => app.begin_filter(),
+                    KeyCode::Esc if !app.filter.is_empty() => app.set_filter(""),
                     KeyCode::Enter => {
                         if let Some(ip) = app.selected_ip() {
                             app.detail = Some(Detail { ip, open: Vec::new(), done: 0, total: 0, finished: false });

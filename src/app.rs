@@ -44,9 +44,14 @@ pub struct Device {
 }
 
 impl Device {
-    /// What to call the device: nickname, else hostname.
-    pub fn name(&self) -> Option<&str> {
-        self.nickname.as_deref().or(self.hostname.as_deref())
+    /// Case-insensitive match on IP, nickname, hostname, vendor, or MAC.
+    /// `needle` must already be lowercase.
+    pub fn matches(&self, needle: &str) -> bool {
+        needle.is_empty()
+            || self.ip.to_string().contains(needle)
+            || [&self.nickname, &self.hostname, &self.vendor, &self.mac]
+                .iter()
+                .any(|f| f.as_deref().is_some_and(|v| v.to_lowercase().contains(needle)))
     }
 }
 
@@ -80,6 +85,7 @@ impl SortBy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputKind {
     Nickname(Ipv4Addr),
+    Filter,
 }
 
 pub struct Input {
@@ -116,8 +122,10 @@ pub struct App {
     pub last_scan_start: Option<Instant>,
     pub last_scan_end: Option<DateTime<Local>>,
     pub detail: Option<Detail>,
-    /// Open text box (nickname editor), if any.
+    /// Open text box (nickname editor or filter), if any.
     pub input: Option<Input>,
+    /// Active filter text; empty shows everything.
+    pub filter: String,
     pub warning: Option<String>,
     pub oui: Oui,
     pub store: Store,
@@ -147,6 +155,7 @@ impl App {
             last_scan_end: None,
             detail: None,
             input: None,
+            filter: String::new(),
             warning: None,
             oui,
             store,
@@ -504,7 +513,17 @@ impl App {
         }
     }
 
-    /// Feed a key to the open input box. Returns false when it closed.
+    /// Open the filter box, starting from the current filter.
+    pub fn begin_filter(&mut self) {
+        self.input = Some(Input { kind: InputKind::Filter, text: self.filter.clone() });
+    }
+
+    pub fn set_filter(&mut self, text: &str) {
+        self.filter = text.to_string();
+        self.resort();
+    }
+
+    /// Feed a key to the open input box. The filter updates live as you type.
     pub fn input_key(&mut self, key: InputKey) {
         let Some(input) = self.input.as_mut() else { return };
         match key {
@@ -512,19 +531,32 @@ impl App {
             InputKey::Backspace => {
                 input.text.pop();
             }
-            InputKey::Cancel => self.input = None,
+            InputKey::Cancel => {
+                if input.kind == InputKind::Filter {
+                    self.set_filter("");
+                }
+                self.input = None;
+                return;
+            }
             InputKey::Submit => {
                 let Some(input) = self.input.take() else { return };
                 match input.kind {
                     InputKind::Nickname(ip) => self.set_nickname(ip, &input.text),
+                    InputKind::Filter => self.set_filter(&input.text),
                 }
+                return;
             }
+        }
+        if input.kind == InputKind::Filter {
+            let text = input.text.clone();
+            self.set_filter(&text);
         }
     }
 
     pub fn resort(&mut self) {
         let selected = self.selected_ip();
-        let mut devs: Vec<&Device> = self.devices.values().collect();
+        let needle = self.filter.to_lowercase();
+        let mut devs: Vec<&Device> = self.devices.values().filter(|d| d.matches(&needle)).collect();
         match self.sort {
             SortBy::Ip => {}
             SortBy::Status => devs.sort_by_key(|d| (!d.online, d.ip)),
@@ -809,7 +841,7 @@ mod tests {
         }
         a.input_key(InputKey::Submit);
         assert!(a.input.is_none());
-        assert_eq!(a.devices[&ip(35)].name(), Some("Media box"));
+        assert_eq!(a.devices[&ip(35)].nickname.as_deref(), Some("Media box"));
         assert_eq!(a.store.devices[PI_MAC].nickname.as_deref(), Some("Media box"));
 
         // A new session with the same store shows the nickname right away.
@@ -846,5 +878,44 @@ mod tests {
         a.begin_nickname();
         assert!(a.input.is_none());
         assert!(a.warning.is_some());
+    }
+
+    #[test]
+    fn filter_matches_ip_name_vendor_mac_case_insensitive() {
+        let mut a = app(true);
+        sweep(&mut a, &[1, 35], &[(1, ROUTER_MAC, true), (35, PI_MAC, true)]);
+        a.set_nickname(ip(1), "Main Router");
+        let shown = |a: &App| a.order.clone();
+        a.set_filter("raspberry");
+        assert_eq!(shown(&a), vec![ip(35)], "vendor");
+        a.set_filter("MAIN");
+        assert_eq!(shown(&a), vec![ip(1)], "nickname, any case");
+        a.set_filter("9c:fa");
+        assert_eq!(shown(&a), vec![ip(1)], "mac");
+        a.set_filter(".36");
+        assert_eq!(shown(&a), vec![ip(36)], "ip");
+        a.set_filter("nothing-matches");
+        assert!(shown(&a).is_empty());
+        assert_eq!(a.selected_ip(), None);
+        a.set_filter("");
+        assert_eq!(shown(&a).len(), 3);
+    }
+
+    #[test]
+    fn filter_box_is_live_and_esc_clears() {
+        let mut a = app(true);
+        sweep(&mut a, &[1, 35], &[(1, ROUTER_MAC, true), (35, PI_MAC, true)]);
+        a.begin_filter();
+        for c in "rasp".chars() {
+            a.input_key(InputKey::Char(c));
+        }
+        assert_eq!(a.order, vec![ip(35)], "filters while typing");
+        a.input_key(InputKey::Submit);
+        assert!(a.input.is_none());
+        assert_eq!(a.filter, "rasp", "Enter keeps it");
+        a.begin_filter();
+        a.input_key(InputKey::Cancel);
+        assert!(a.filter.is_empty(), "Esc clears it");
+        assert_eq!(a.order.len(), 3);
     }
 }
