@@ -67,11 +67,10 @@ async fn run(terminal: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()
 
         tokio::select! {
             Some(ev) = rx.recv() => {
-                if let Some(need_names) = app.handle(ev) {
-                    if !need_names.is_empty() {
+                if let Some(need_names) = app.handle(ev)
+                    && !need_names.is_empty() {
                         tokio::spawn(scan::resolve_names(need_names, tx.clone()));
                     }
-                }
                 // Drain any backlog so a burst of results is one redraw.
                 while let Ok(ev) = rx.try_recv() {
                     if let Some(need_names) = app.handle(ev)
@@ -91,7 +90,7 @@ async fn run(terminal: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()
                 if app.locked {
                     match k.code {
                         KeyCode::Char('y') | KeyCode::Char('Y') => app.trust_current(),
-                        KeyCode::Char('n') | KeyCode::Char('q') | KeyCode::Esc => app.quit = true,
+                        KeyCode::Char('n') | KeyCode::Char('q') => app.quit = true,
                         _ => {}
                     }
                     continue;
@@ -109,7 +108,7 @@ async fn run(terminal: &mut ratatui::DefaultTerminal, mut app: App) -> Result<()
                     continue;
                 }
                 match k.code {
-                    KeyCode::Char('q') | KeyCode::Esc => app.quit = true,
+                    KeyCode::Char('q') => app.quit = true,
                     KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => app.quit = true,
                     KeyCode::Down | KeyCode::Char('j') => app.move_sel(1),
                     KeyCode::Up | KeyCode::Char('k') => app.move_sel(-1),

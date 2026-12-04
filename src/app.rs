@@ -289,7 +289,14 @@ impl App {
             Event::SweepDone { neigh } => return Some(self.finish_sweep(neigh)),
             Event::Hostname { ip, name } => {
                 if let Some(d) = self.devices.get_mut(&ip) {
-                    d.hostname = Some(name);
+                    d.hostname = Some(name.clone());
+                    // Persist right away instead of waiting for the next sweep.
+                    if let Some(k) = d.mac.as_ref().and_then(|m| self.store.devices.get_mut(m)) {
+                        k.hostname = Some(name);
+                        if let Err(e) = self.store.save() {
+                            self.warning = Some(format!("could not save devices: {e}"));
+                        }
+                    }
                 }
             }
             Event::PortProgress { ip, done, total } => {
