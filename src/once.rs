@@ -12,6 +12,7 @@ struct Row {
     online: bool,
     role: Role,
     is_new: bool,
+    maybe_new: bool,
     hostname: Option<String>,
     vendor: Option<String>,
     mac: Option<String>,
@@ -56,6 +57,7 @@ pub async fn run(mut app: App, json: bool) -> Result<()> {
             online: d.online,
             role: d.role,
             is_new: d.is_new,
+            maybe_new: d.maybe_new,
             hostname: d.hostname.clone(),
             vendor: d.vendor.clone(),
             mac: d.mac.clone(),
@@ -81,10 +83,11 @@ pub async fn run(mut app: App, json: bool) -> Result<()> {
     );
     println!("{:<3}{:<16}{:<8}{:<28}{:<30}{:<19}LATENCY", "", "IP", "TAG", "HOSTNAME", "VENDOR", "MAC");
     for r in &rows {
-        let tag = match (r.role, r.is_new) {
-            (Role::Router, _) => "ROUTER",
-            (Role::You, _) => "YOU",
-            (_, true) => "NEW",
+        let tag = match r.role {
+            Role::Router => "ROUTER",
+            Role::You => "YOU",
+            _ if r.is_new => "NEW",
+            _ if r.maybe_new => "new?",
             _ => "",
         };
         let latency = r.latency_ms.map(|l| format!("{l}ms")).unwrap_or("-".into());

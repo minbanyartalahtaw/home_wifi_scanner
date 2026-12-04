@@ -34,7 +34,11 @@ pub struct Device {
     pub online: bool,
     pub first_seen: DateTime<Local>,
     pub last_seen: Option<DateTime<Local>>,
+    /// Never seen before, with a manufacturer MAC: a genuinely new device.
     pub is_new: bool,
+    /// Never seen before, but with a random MAC and no recognised name: may be
+    /// a known phone that rotated its MAC.
+    pub maybe_new: bool,
     pub role: Role,
 }
 
@@ -167,6 +171,7 @@ impl App {
                     first_seen: k.first_seen,
                     last_seen: Some(k.last_seen),
                     is_new: false,
+            maybe_new: false,
                     role,
                 },
             );
@@ -243,6 +248,7 @@ impl App {
             first_seen: now,
             last_seen: None,
             is_new: false,
+            maybe_new: false,
             role,
         });
         d.online = true;
@@ -273,13 +279,17 @@ impl App {
                 Some(k) => {
                     d.first_seen = k.first_seen;
                     d.is_new = false;
+                    d.maybe_new = false;
                     if d.hostname.is_none() {
                         d.hostname = k.hostname.clone();
                     }
                 }
                 None => {
                     d.first_seen = Local::now();
-                    d.is_new = !first_run && d.role != Role::You;
+                    let flag = !first_run && d.role == Role::Other;
+                    let random = d.mac.as_deref().is_some_and(crate::oui::is_random);
+                    d.is_new = flag && !random;
+                    d.maybe_new = flag && random;
                 }
             }
         }
@@ -291,6 +301,7 @@ impl App {
             Event::Progress { done, total } => self.progress = (done, total),
             Event::SweepDone { neigh } => return Some(self.finish_sweep(neigh)),
             Event::Hostname { ip, name } => {
+                self.link_by_hostname(ip, &name);
                 if let Some(d) = self.devices.get_mut(&ip) {
                     d.hostname = Some(name.clone());
                     // Persist right away instead of waiting for the next sweep.
@@ -397,6 +408,42 @@ impl App {
             .collect()
     }
 
+    /// A device with an unfamiliar MAC turned out to have the same hostname as
+    /// a remembered device that is not online: it is that device with a new
+    /// (randomized) MAC. Carry its history over and forget the old MAC.
+    fn link_by_hostname(&mut self, ip: Ipv4Addr, name: &str) {
+        let Some(d) = self.devices.get(&ip) else { return };
+        if !(d.is_new || d.maybe_new) {
+            return;
+        }
+        let Some(new_mac) = d.mac.clone() else { return };
+        let online_macs: Vec<&String> =
+            self.devices.values().filter(|x| x.online).filter_map(|x| x.mac.as_ref()).collect();
+        let Some((old_mac, old)) = self
+            .store
+            .devices
+            .iter()
+            .find(|(m, k)| {
+                **m != new_mac && !online_macs.contains(m) && k.hostname.as_deref() == Some(name)
+            })
+            .map(|(m, k)| (m.clone(), k.clone()))
+        else {
+            return;
+        };
+
+        self.store.devices.remove(&old_mac);
+        if let Some(k) = self.store.devices.get_mut(&new_mac) {
+            k.first_seen = old.first_seen;
+        }
+        // Drop the stale offline row for the old MAC, if it is listed elsewhere.
+        self.devices.retain(|_, x| x.online || x.mac.as_deref() != Some(old_mac.as_str()));
+        if let Some(d) = self.devices.get_mut(&ip) {
+            d.is_new = false;
+            d.maybe_new = false;
+            d.first_seen = old.first_seen;
+        }
+    }
+
     pub fn resort(&mut self) {
         let selected = self.selected_ip();
         let mut devs: Vec<&Device> = self.devices.values().collect();
@@ -440,6 +487,8 @@ mod tests {
     const ROUTER_MAC: &str = "9c:fa:96:38:d3:f8";
     const PI_MAC: &str = "2c:cf:67:e8:bf:70";
     const OTHER_MAC: &str = "74:3a:f4:87:6b:ee";
+    const PHONE_MAC_1: &str = "46:b6:67:d9:ac:36";
+    const PHONE_MAC_2: &str = "5a:11:22:33:44:55";
 
     fn ip(last: u8) -> Ipv4Addr {
         Ipv4Addr::new(192, 168, 1, last)
@@ -619,5 +668,55 @@ mod tests {
         let mut a = app(true);
         assert!(!a.network_changed(net24(), home_id()));
         assert!(!a.locked);
+    }
+
+    #[test]
+    fn unknown_random_mac_is_only_maybe_new() {
+        let mut a = app(false);
+        sweep(&mut a, &[33], &[(33, PHONE_MAC_1, true)]);
+        let d = &a.devices[&ip(33)];
+        assert!(!d.is_new);
+        assert!(d.maybe_new);
+    }
+
+    #[test]
+    fn router_is_never_flagged_new() {
+        let mut a = app(false);
+        sweep(&mut a, &[1], &[(1, ROUTER_MAC, true)]);
+        assert!(!a.devices[&ip(1)].is_new);
+    }
+
+    #[test]
+    fn rotated_mac_is_linked_by_hostname() {
+        let old = Local::now() - chrono::Duration::days(2);
+        let mut store = Store::in_memory(false);
+        store.devices.insert(
+            PHONE_MAC_1.into(),
+            Known { first_seen: old, last_seen: old, last_ip: "192.168.1.33".into(), hostname: Some("Pixel-8.local".into()), vendor: None },
+        );
+        let mut a = app_with(store);
+        // Same phone comes back with a new random MAC on a new IP.
+        sweep(&mut a, &[44], &[(44, PHONE_MAC_2, true)]);
+        assert!(a.devices[&ip(44)].maybe_new);
+        a.handle(Event::Hostname { ip: ip(44), name: "Pixel-8.local".into() });
+
+        let d = &a.devices[&ip(44)];
+        assert!(!d.maybe_new && !d.is_new);
+        assert_eq!(d.first_seen, old);
+        assert!(!a.devices.contains_key(&ip(33)), "old offline row removed");
+        assert!(!a.store.devices.contains_key(PHONE_MAC_1));
+        assert_eq!(a.store.devices[PHONE_MAC_2].first_seen, old);
+    }
+
+    #[test]
+    fn same_hostname_on_two_online_devices_is_not_linked() {
+        let mut a = app(true);
+        sweep(&mut a, &[33], &[(33, PHONE_MAC_1, true)]);
+        a.handle(Event::Hostname { ip: ip(33), name: "iPhone.local".into() });
+        a.store.first_run = false;
+        sweep(&mut a, &[33, 44], &[(33, PHONE_MAC_1, true), (44, PHONE_MAC_2, true)]);
+        a.handle(Event::Hostname { ip: ip(44), name: "iPhone.local".into() });
+        assert!(a.devices[&ip(44)].maybe_new, "phone 1 is online, so 44 is a different device");
+        assert!(a.store.devices.contains_key(PHONE_MAC_1));
     }
 }

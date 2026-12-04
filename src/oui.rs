@@ -13,6 +13,11 @@ fn parse_mac_prefix(mac: &str) -> Option<[u8; 3]> {
     Some([it.next()?.ok()?, it.next()?.ok()?, it.next()?.ok()?])
 }
 
+/// Locally administered ("randomized") MAC, as used by phones for privacy.
+pub fn is_random(mac: &str) -> bool {
+    parse_mac_prefix(mac).is_some_and(|k| k[0] & 0x02 != 0)
+}
+
 impl Oui {
     pub fn load() -> Self {
         let text = OUI_PATHS.iter().find_map(|p| std::fs::read_to_string(p).ok());
@@ -39,7 +44,7 @@ impl Oui {
     /// Vendor for a MAC, or a label for randomized (locally administered) MACs.
     pub fn vendor(&self, mac: &str) -> Option<String> {
         let key = parse_mac_prefix(mac)?;
-        if key[0] & 0x02 != 0 {
+        if is_random(mac) {
             return Some("Private/random MAC".into());
         }
         self.map.get(&key).cloned()

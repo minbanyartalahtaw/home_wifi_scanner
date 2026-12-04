@@ -122,6 +122,8 @@ fn row(d: &Device) -> Row<'static> {
     }
     if d.is_new {
         tags.push(Span::styled("NEW", Style::new().fg(Color::Black).bg(Color::Yellow).bold()));
+    } else if d.maybe_new {
+        tags.push(Span::styled("new?", Style::new().fg(Color::DarkGray)));
     }
     let latency = match (d.latency, d.via) {
         (Some(l), Some(v)) => format!("{:.1}ms {}", l.as_secs_f64() * 1000.0, v.label()),
