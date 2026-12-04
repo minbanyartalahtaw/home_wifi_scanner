@@ -13,9 +13,13 @@ use tokio::time::timeout;
 /// Ports tried during discovery to catch hosts that ignore ping.
 /// 62078 = iPhone sync, 7000 = AirPlay, 554 = RTSP cameras, 9100 = printers.
 const PROBE_PORTS: &[u16] = &[80, 443, 22, 445, 62078, 7000, 554, 8080, 9100];
-const HOST_CONCURRENCY: usize = 32;
+/// Pings are cheap (one socket shared by all), so send them all at once.
+const PING_CONCURRENCY: usize = 1024;
+/// Each TCP-probed host opens one socket per probe port.
+const TCP_HOST_CONCURRENCY: usize = 256;
+/// Generous enough for phones waking from Wi-Fi power save.
 const PING_TIMEOUT: Duration = Duration::from_millis(1000);
-const TCP_TIMEOUT: Duration = Duration::from_millis(800);
+const TCP_TIMEOUT: Duration = Duration::from_millis(500);
 const NAME_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,51 +65,77 @@ async fn tcp_alive(ip: Ipv4Addr, port: u16) -> Option<Duration> {
     }
 }
 
-async fn probe(client: Option<&Client>, ip: Ipv4Addr, idx: u16) -> Option<(Option<Duration>, Via)> {
-    if let Some(client) = client {
-        let mut pinger = client.pinger(IpAddr::V4(ip), PingIdentifier(idx)).await;
-        pinger.timeout(PING_TIMEOUT);
-        if let Ok((_, rtt)) = pinger.ping(PingSequence(0), &[0u8; 16]).await {
-            return Some((Some(rtt), Via::Icmp));
-        }
-    }
-    let ports: Vec<u16> = PROBE_PORTS.to_vec();
-    let mut tries = stream::iter(ports).map(move |p| tcp_alive(ip, p)).buffer_unordered(PROBE_PORTS.len());
+async fn ping(client: Client, ip: Ipv4Addr, ident: u16) -> Option<Duration> {
+    let mut pinger = client.pinger(IpAddr::V4(ip), PingIdentifier(ident)).await;
+    pinger.timeout(PING_TIMEOUT);
+    pinger.ping(PingSequence(0), &[0u8; 16]).await.ok().map(|(_, rtt)| rtt)
+}
+
+/// First TCP probe port that answers, if any.
+async fn tcp_probe(ip: Ipv4Addr) -> Option<Duration> {
+    let mut tries = stream::iter(PROBE_PORTS.to_vec())
+        .map(move |p| tcp_alive(ip, p))
+        .buffer_unordered(PROBE_PORTS.len());
     while let Some(r) = tries.next().await {
-        if let Some(rtt) = r {
-            return Some((Some(rtt), Via::Tcp));
+        if r.is_some() {
+            return r;
         }
     }
     None
 }
 
-/// Sweep every host, streaming results. Hosts that answered neither ping nor
-/// TCP may still show up via the ARP table in `SweepDone`.
+/// Sweep every host in three phases, streaming results:
+/// 1. ping everything at once,
+/// 2. TCP-probe only the hosts that ignored ping,
+/// 3. read the ARP table (catches hosts that only answered ARP).
 pub async fn sweep(hosts: Vec<Ipv4Addr>, iface: String, tx: UnboundedSender<Event>) {
-    let client = match Client::new(&Config::default()) {
-        Ok(c) => Some(c),
+    let mut total = hosts.len();
+    let mut done = 0;
+    let mut silent = Vec::new();
+
+    match Client::new(&Config::default()) {
+        Ok(client) => {
+            let mut pings = stream::iter(hosts.into_iter().enumerate())
+                .map(|(i, ip)| {
+                    let client = client.clone();
+                    async move { (ip, ping(client, ip, i as u16).await) }
+                })
+                .buffer_unordered(PING_CONCURRENCY);
+            while let Some((ip, rtt)) = pings.next().await {
+                done += 1;
+                match rtt {
+                    Some(rtt) => {
+                        let _ = tx.send(Event::HostUp { ip, latency: Some(rtt), via: Via::Icmp });
+                    }
+                    None => silent.push(ip),
+                }
+                if done % 8 == 0 {
+                    let _ = tx.send(Event::Progress { done, total: total * 2 });
+                }
+            }
+            // Phase 2 covers only the silent hosts; rescale progress to match.
+            total = done + silent.len();
+        }
         Err(e) => {
             let _ = tx.send(Event::Warning(format!("ping unavailable ({e}); using TCP/ARP only")));
-            None
+            silent = hosts;
         }
-    };
-    let total = hosts.len();
-    let mut done = 0;
-    let mut results = stream::iter(hosts.into_iter().enumerate())
-        .map(|(i, ip)| {
-            let client = client.as_ref();
-            async move { (ip, probe(client, ip, i as u16).await) }
-        })
-        .buffer_unordered(HOST_CONCURRENCY);
-    while let Some((ip, r)) = results.next().await {
+    }
+
+    let mut probes = stream::iter(silent)
+        .map(|ip| async move { (ip, tcp_probe(ip).await) })
+        .buffer_unordered(TCP_HOST_CONCURRENCY);
+    while let Some((ip, rtt)) = probes.next().await {
         done += 1;
-        if let Some((latency, via)) = r {
-            let _ = tx.send(Event::HostUp { ip, latency, via });
+        if let Some(rtt) = rtt {
+            let _ = tx.send(Event::HostUp { ip, latency: Some(rtt), via: Via::Tcp });
         }
-        if done % 4 == 0 || done == total {
+        if done % 8 == 0 {
             let _ = tx.send(Event::Progress { done, total });
         }
     }
+    let _ = tx.send(Event::Progress { done: total, total });
+
     let neigh = tokio::task::spawn_blocking(move || crate::net::neighbours(&iface))
         .await
         .unwrap_or_default();
