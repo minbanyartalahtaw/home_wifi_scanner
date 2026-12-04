@@ -2,7 +2,7 @@
 
 A small terminal (TUI) app, written in Rust, that shows what is connected to **your own home network**.
 
-> ⚠️ **Personal use only.** This is a tool for checking *your own* home network.
+> ⚠️ **Personal use only.** This is a tool for checking _your own_ home network.
 > Do not use it to scan, attack, or spy on networks or devices you do not own
 > or do not have permission to check. See [Responsible use](#responsible-use).
 
@@ -13,7 +13,7 @@ A small terminal (TUI) app, written in Rust, that shows what is connected to **y
 ╰─────────────────────────────────────────────────────────────────────────────╯
 ╭ Devices: 5 online / 5 listed  (sort: IP) ───────────────────────────────────╮
 │    IP            Tag     Hostname           Vendor                 Latency  │
-│▶ ● 192.168.1.1   ROUTER  _gateway           T3 Technology Co.      18.1ms   │
+│▶ ● 192.168.1.1   ROUTER  _gateway           T3 Technology Co.      18.1ms  │
 │  ● 192.168.1.33                             Private/random MAC     316.4ms  │
 │  ● 192.168.1.35          raspberrypi.local  Raspberry Pi Ltd       5.8ms    │
 │  ● 192.168.1.36  YOU     my-laptop          Private/random MAC     0.0ms    │
@@ -49,25 +49,25 @@ cargo run --release
 
 ## Keys
 
-| Key            | Action                          |
-|----------------|---------------------------------|
-| `↑` `↓` / `j` `k` | Move selection               |
-| `Enter`        | Port check of selected device   |
-| `Esc`          | Close panel / quit              |
-| `r`            | Rescan now                      |
-| `s`            | Change sort (IP, status, vendor, last seen) |
-| `q`            | Quit                            |
+| Key               | Action                                      |
+| ----------------- | ------------------------------------------- |
+| `↑` `↓` / `j` `k` | Move selection                              |
+| `Enter`           | Port check of selected device               |
+| `Esc`             | Close panel / quit                          |
+| `r`               | Rescan now                                  |
+| `s`               | Change sort (IP, status, vendor, last seen) |
+| `q`               | Quit                                        |
 
 ## How it works
 
-| What        | How |
-|-------------|-----|
-| Which network | The interface with the default route. Only private ranges (`10.x`, `172.16–31.x`, `192.168.x`) are allowed. Subnets larger than `/22` are narrowed to your own `/24`. VPN / Tailscale interfaces are ignored. |
-| Finding devices | ICMP ping (unprivileged ping socket) + TCP connect to a few common ports + the kernel ARP table. |
-| Vendor      | First 3 bytes of the MAC looked up in `/usr/share/hwdata/oui.txt`. Randomized MACs (phones, laptops) show as `Private/random MAC`. |
-| Hostname    | mDNS (`avahi-resolve-address`), then reverse DNS. Blank if the device and router don't answer. |
-| Ports       | TCP connect to ~100 common ports, only for the device you select. |
-| History     | Saved to `~/.local/share/home_wifi_scanner/devices.json`. Delete it to reset. |
+| What            | How                                                                                                                                                                                                           |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Which network   | The interface with the default route. Only private ranges (`10.x`, `172.16–31.x`, `192.168.x`) are allowed. Subnets larger than `/22` are narrowed to your own `/24`. VPN / Tailscale interfaces are ignored. |
+| Finding devices | ICMP ping (unprivileged ping socket) + TCP connect to a few common ports + the kernel ARP table.                                                                                                              |
+| Vendor          | First 3 bytes of the MAC looked up in `/usr/share/hwdata/oui.txt`. Randomized MACs (phones, laptops) show as `Private/random MAC`.                                                                            |
+| Hostname        | mDNS (`avahi-resolve-address`), then reverse DNS. Blank if the device and router don't answer.                                                                                                                |
+| Ports           | TCP connect to ~100 common ports, only for the device you select.                                                                                                                                             |
+| History         | Saved to `~/.local/share/home_wifi_scanner/devices.json`. Delete it to reset.                                                                                                                                 |
 
 ## Project layout
 
