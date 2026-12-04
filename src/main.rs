@@ -1,6 +1,7 @@
 mod app;
 mod config;
 mod net;
+mod once;
 mod oui;
 mod scan;
 mod store;
@@ -8,6 +9,7 @@ mod ui;
 
 use anyhow::Result;
 use app::{App, Detail};
+use clap::Parser;
 use futures::StreamExt;
 use ratatui::crossterm::event::{Event as TermEvent, EventStream, KeyCode, KeyEventKind, KeyModifiers};
 use scan::Event;
@@ -16,12 +18,34 @@ use tokio::sync::mpsc;
 
 const WIFI_REFRESH: Duration = Duration::from_secs(10);
 
+/// See what is connected to your own home network.
+/// Only scans networks you have approved as home.
+#[derive(Parser)]
+#[command(version)]
+struct Cli {
+    /// Seconds between automatic rescans (TUI mode)
+    #[arg(short, long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(10..))]
+    interval: u64,
+    /// Scan once, print the devices, and exit (no TUI)
+    #[arg(long)]
+    once: bool,
+    /// With --once: print JSON instead of a table
+    #[arg(long, requires = "once")]
+    json: bool,
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
+    let cli = Cli::parse();
     // Detect before touching the terminal so errors print normally.
     let net = net::detect()?;
     let net_id = net::network_id(&net);
-    let app = App::new(net, net_id, oui::Oui::load(), store::Store::load(), config::Config::load());
+    let mut app = App::new(net, net_id, oui::Oui::load(), store::Store::load(), config::Config::load());
+    app.rescan_every = Duration::from_secs(cli.interval);
+
+    if cli.once {
+        return once::run(app, cli.json).await;
+    }
 
     let mut terminal = ratatui::init();
     let res = run(&mut terminal, app).await;

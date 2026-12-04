@@ -11,11 +11,12 @@ use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
-pub const RESCAN_EVERY: Duration = Duration::from_secs(60);
+pub const DEFAULT_RESCAN_EVERY: Duration = Duration::from_secs(60);
 /// Remembered devices not seen this session are listed if seen within this window.
 const SHOW_KNOWN_FOR_DAYS: i64 = 7;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Role {
     Router,
     You,
@@ -94,6 +95,7 @@ pub struct App {
     pub net_id: NetworkId,
     /// True until the current network is approved. Nothing is sent while locked.
     pub locked: bool,
+    pub rescan_every: Duration,
     pub quit: bool,
 }
 
@@ -119,6 +121,7 @@ impl App {
             config,
             net_id,
             locked,
+            rescan_every: DEFAULT_RESCAN_EVERY,
             quit: false,
         };
         if app.oui.is_empty() {
@@ -189,7 +192,7 @@ impl App {
 
     pub fn secs_until_rescan(&self) -> u64 {
         match self.last_scan_start {
-            Some(t) => RESCAN_EVERY.saturating_sub(t.elapsed()).as_secs(),
+            Some(t) => self.rescan_every.saturating_sub(t.elapsed()).as_secs(),
             None => 0,
         }
     }
@@ -197,7 +200,7 @@ impl App {
     pub fn rescan_due(&self) -> bool {
         !self.locked
             && !self.scanning
-            && self.last_scan_start.is_none_or(|t| t.elapsed() >= RESCAN_EVERY)
+            && self.last_scan_start.is_none_or(|t| t.elapsed() >= self.rescan_every)
     }
 
     /// Approve the current network as home and remember it.
