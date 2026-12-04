@@ -1,6 +1,7 @@
 mod app;
 mod config;
 mod net;
+mod netbios;
 mod once;
 mod oui;
 mod scan;

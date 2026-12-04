@@ -169,16 +169,19 @@ async fn rdns_name(ip: Ipv4Addr) -> Option<String> {
     clean_name(&name, ip)
 }
 
-/// Resolve names for the given hosts (mDNS first, then reverse DNS).
+/// Resolve names for the given hosts: mDNS, then NetBIOS, then reverse DNS.
 pub async fn resolve_names(ips: Vec<Ipv4Addr>, tx: UnboundedSender<Event>) {
     stream::iter(ips)
         .for_each_concurrent(16, |ip| {
             let tx = tx.clone();
             async move {
-                let name = match mdns_name(ip).await {
-                    Some(n) => Some(n),
-                    None => rdns_name(ip).await,
-                };
+                let mut name = mdns_name(ip).await;
+                if name.is_none() {
+                    name = crate::netbios::lookup(ip, NAME_TIMEOUT).await;
+                }
+                if name.is_none() {
+                    name = rdns_name(ip).await;
+                }
                 if let Some(name) = name {
                     let _ = tx.send(Event::Hostname { ip, name });
                 }
