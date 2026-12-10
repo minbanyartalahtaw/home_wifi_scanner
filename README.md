@@ -101,6 +101,18 @@ cargo run --release -- --once --json > devices.json
 | Ports           | TCP connect to ~100 common ports, only for the device you select.                                                                                                                                             |
 | History         | Saved to `~/.local/share/home_wifi_scanner/devices.json` (with nicknames). The first run is a baseline, so nothing is `NEW` until the second run. Delete the file to reset.                                 |
 
+## Architecture
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/architecture/system-architecture-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/architecture/system-architecture-light.svg">
+  <img alt="home_wifi_scanner System Architecture" src="docs/architecture/system-architecture-light.svg">
+</picture>
+
+`home_wifi_scanner` runs as a single unprivileged Rust/Tokio process: every scan is gated by an RFC 1918 / `/22` scope check and an SSID + gateway-MAC home lock (`config.json`) before running the 3-phase host sweep (DGRAM ICMP → TCP fallback → kernel ARP), mDNS/NetBIOS/rDNS name lookup, and atomic `devices.json` persistence.
+
+See [**docs/architecture.md**](docs/architecture.md) for the full architecture guide, including sequence, dataflow, and home-lock lifecycle diagrams (plus interactive HTML views in [`docs/architecture/`](docs/architecture/)).
+
 ## Project layout
 
 ```

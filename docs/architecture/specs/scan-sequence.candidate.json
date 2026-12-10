@@ -1,0 +1,284 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Async Scan, Name Lookup & Port Scan Sequence",
+    "locale": "en",
+    "output": ".archify/architecture-home-wifi-scanner-20261210-174200/scan-sequence.html",
+    "parentHref": "system-architecture.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/minbanyartalahtaw/home_wifi_scanner.git",
+      "revision": "89494b5bea2a081d96e8cf1f3485a63bd3099492"
+    },
+    "views": [
+      {
+        "id": "pre-scan",
+        "label": "Pre-Scan Gate",
+        "focus": ["loop", "net", "app"],
+        "note": "Re-detects interface and gateway before every sweep so switching Wi-Fi re-locks before sending packets."
+      },
+      {
+        "id": "sweep",
+        "label": "3-Phase Sweep",
+        "focus": ["loop", "scanner", "lan", "net", "app", "disk"],
+        "note": "ICMP ping -> TCP fallback -> ARP table merge, then atomic save to devices.json."
+      },
+      {
+        "id": "enrichment",
+        "label": "Names & Port Scan",
+        "focus": ["loop", "scanner", "lan", "app", "disk"],
+        "note": "Concurrent mDNS/NetBIOS/rDNS lookup links rotated MACs; Enter triggers abortable ~100-port TCP scan."
+      }
+    ]
+  },
+  "participants": [
+    {
+      "id": "loop",
+      "type": "backend",
+      "label": "Event Loop",
+      "sublabel": "main.rs / once.rs",
+      "sources": [
+        { "path": "src/main.rs", "line": 71, "end_line": 107, "label": "TUI loop" },
+        { "path": "src/once.rs", "line": 36, "end_line": 50, "label": "--once loop" }
+      ]
+    },
+    {
+      "id": "net",
+      "type": "security",
+      "label": "Net & Lock",
+      "sublabel": "net.rs + config.rs",
+      "sources": [
+        { "path": "src/net.rs", "line": 55, "end_line": 62, "label": "detect()" },
+        { "path": "src/net.rs", "line": 121, "end_line": 165, "label": "neighbours & id" }
+      ]
+    },
+    {
+      "id": "app",
+      "type": "backend",
+      "label": "App State",
+      "sublabel": "app.rs",
+      "sources": [
+        { "path": "src/app.rs", "line": 259, "end_line": 273, "label": "network_changed" },
+        { "path": "src/app.rs", "line": 339, "end_line": 451, "label": "handle & finish_sweep" }
+      ]
+    },
+    {
+      "id": "scanner",
+      "type": "backend",
+      "label": "Scan Tasks",
+      "sublabel": "scan.rs + netbios.rs",
+      "sources": [
+        { "path": "src/scan.rs", "line": 91, "end_line": 143, "label": "sweep()" },
+        { "path": "src/scan.rs", "line": 173, "end_line": 191, "label": "resolve_names()" },
+        { "path": "src/scan.rs", "line": 222, "end_line": 242, "label": "port_scan()" }
+      ]
+    },
+    {
+      "id": "lan",
+      "type": "external",
+      "label": "LAN & OS",
+      "sublabel": "hosts, avahi, DNS",
+      "sources": [
+        { "path": "src/scan.rs", "line": 59, "end_line": 85, "label": "ICMP & TCP probes" },
+        { "path": "src/netbios.rs", "line": 71, "end_line": 84, "label": "UDP 137 lookup" }
+      ]
+    },
+    {
+      "id": "disk",
+      "type": "database",
+      "label": "Local Store",
+      "sublabel": "devices.json",
+      "sources": [
+        { "path": "src/store.rs", "line": 52, "end_line": 60, "label": "Atomic save" }
+      ]
+    }
+  ],
+  "segments": [
+    { "from": 152, "to": 265, "label": "Pre-Scan Safety Re-Check" },
+    { "from": 275, "to": 615, "label": "3-Phase Host Sweep & ARP Merge" },
+    { "from": 625, "to": 872, "label": "Async Name Resolution & MAC Linking" },
+    { "from": 882, "to": 1058, "label": "On-Demand Port Scan (TUI Enter)" }
+  ],
+  "messages": [
+    {
+      "id": "redetect-net",
+      "from": "loop",
+      "to": "net",
+      "y": 172,
+      "label": "detect() + network_id()",
+      "variant": "security",
+      "note": "Runs before every sweep when rescan_due() is true."
+    },
+    {
+      "id": "check-changed",
+      "from": "loop",
+      "to": "app",
+      "y": 236,
+      "label": "network_changed(net, id)",
+      "variant": "security"
+    },
+    {
+      "id": "spawn-sweep",
+      "from": "loop",
+      "to": "scanner",
+      "y": 295,
+      "label": "spawn sweep(hosts, iface)",
+      "variant": "emphasis",
+      "note": "Only spawned if still unlocked; start_sweep() resets progress."
+    },
+    {
+      "id": "phase1-icmp",
+      "from": "scanner",
+      "to": "lan",
+      "y": 356,
+      "label": "Phase 1: ICMP ping (x1024)",
+      "variant": "emphasis",
+      "note": "DGRAM ping socket (1s timeout); falls back to TCP/ARP on error."
+    },
+    {
+      "id": "icmp-up",
+      "from": "scanner",
+      "to": "loop",
+      "y": 418,
+      "label": "Event::HostUp (Icmp) + Progress",
+      "variant": "return"
+    },
+    {
+      "id": "phase2-tcp",
+      "from": "scanner",
+      "to": "lan",
+      "y": 456,
+      "label": "Phase 2: TCP 9 ports (silent)",
+      "variant": "default",
+      "note": "256 hosts concurrent, 500ms timeout; connect or RST = alive."
+    },
+    {
+      "id": "tcp-up",
+      "from": "scanner",
+      "to": "loop",
+      "y": 518,
+      "label": "Event::HostUp (Tcp)",
+      "variant": "return"
+    },
+    {
+      "id": "phase3-arp",
+      "from": "scanner",
+      "to": "net",
+      "y": 556,
+      "label": "Phase 3: neighbours(iface)",
+      "variant": "dashed"
+    },
+    {
+      "id": "sweep-done",
+      "from": "scanner",
+      "to": "app",
+      "y": 594,
+      "label": "SweepDone { neigh } -> finish_sweep",
+      "variant": "emphasis"
+    },
+    {
+      "id": "save-sweep",
+      "from": "app",
+      "to": "disk",
+      "y": 644,
+      "label": "store.save() (atomic rename)",
+      "variant": "default",
+      "note": "Merges ARP, adds local /etc/hostname, marks missing hosts offline."
+    },
+    {
+      "id": "spawn-names",
+      "from": "loop",
+      "to": "scanner",
+      "y": 714,
+      "label": "spawn resolve_names(need_names)",
+      "variant": "dashed"
+    },
+    {
+      "id": "lookup-chain",
+      "from": "scanner",
+      "to": "lan",
+      "y": 752,
+      "label": "mDNS -> NetBIOS 137 -> rDNS",
+      "variant": "dashed",
+      "note": "16 hosts concurrent, 1s timeout per resolver; stops on first hit."
+    },
+    {
+      "id": "hostname-ev",
+      "from": "scanner",
+      "to": "app",
+      "y": 820,
+      "label": "Event::Hostname -> link_by_hostname",
+      "variant": "return"
+    },
+    {
+      "id": "save-name",
+      "from": "app",
+      "to": "disk",
+      "y": 854,
+      "label": "store.save() (persist name)",
+      "variant": "default"
+    },
+    {
+      "id": "spawn-ports",
+      "from": "loop",
+      "to": "scanner",
+      "y": 904,
+      "label": "Enter: spawn port_scan(ip)",
+      "variant": "emphasis"
+    },
+    {
+      "id": "tcp-ports",
+      "from": "scanner",
+      "to": "lan",
+      "y": 942,
+      "label": "TCP connect ~100 COMMON_PORTS",
+      "variant": "default",
+      "note": "64 concurrent, 500ms timeout; Esc aborts JoinHandle immediately."
+    },
+    {
+      "id": "ports-done",
+      "from": "scanner",
+      "to": "app",
+      "y": 1012,
+      "label": "PortOpen / PortProgress / PortsDone",
+      "variant": "return"
+    }
+  ],
+  "activations": [
+    { "participant": "net", "from": 170, "to": 200, "type": "security" },
+    { "participant": "scanner", "from": 292, "to": 602, "type": "backend" },
+    { "participant": "app", "from": 592, "to": 656, "type": "backend" },
+    { "participant": "scanner", "from": 712, "to": 828, "type": "backend" },
+    { "participant": "scanner", "from": 902, "to": 1020, "type": "backend" }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Backlog Coalescing",
+      "items": [
+        "main.rs drains rx.try_recv() after each Event so bursts trigger a single Ratatui redraw",
+        "--once awaits SweepDone, then awaits resolve_names inline before formatting stdout",
+        "10s Wi-Fi metadata refreshes run independently on spawn_blocking via wifi_rx"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Rotated Random MAC Recovery",
+      "items": [
+        "When Event::Hostname arrives for a NEW/new? device, link_by_hostname scans offline store entries",
+        "A matching hostname transfers first_seen and nickname to the new MAC and removes the old MAC",
+        "Both finish_sweep and Event::Hostname save devices.json atomically via devices.json.tmp"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "On-Demand Port Check",
+      "items": [
+        "Never runs automatically; triggered only when the user presses Enter on a selected row",
+        "Probes 99 common TCP ports at 64 concurrency and streams open ports into the modal",
+        "Closing the detail panel (Esc/Enter/q) calls port_task.abort() to stop probes cleanly"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,267 @@
+{
+  "schema_version": 1,
+  "diagram_type": "dataflow",
+  "meta": {
+    "title": "Device Discovery, Identity & Persistence Dataflow",
+    "locale": "en",
+    "output": ".archify/architecture-home-wifi-scanner-20261210-174200/data-pipeline.html",
+    "parentHref": "system-architecture.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/minbanyartalahtaw/home_wifi_scanner.git",
+      "revision": "89494b5bea2a081d96e8cf1f3485a63bd3099492"
+    },
+    "views": [
+      {
+        "id": "trust-flow",
+        "label": "Trust & Scope Lineage",
+        "focus": ["os_net", "net_gate", "trust_cfg", "config_json"],
+        "note": "Derives NetInfo and NetworkId from ip/nmcli, enforces private ranges, and writes user approvals to config.json."
+      },
+      {
+        "id": "identity-flow",
+        "label": "Device Identity Lineage",
+        "focus": ["lan_hosts", "local_files", "sweep", "oui_store", "app_merge", "name_resolve", "devices_json"],
+        "note": "Combines live probes, ARP MACs, OUI prefixes, 7-day history, and resolved hostnames into devices.json."
+      },
+      {
+        "id": "presentation",
+        "label": "Filter, Sort & Output",
+        "focus": ["app_merge", "filter_sort", "tui_out", "once_out"],
+        "note": "Computes live filtered/sorted IP order for both the Ratatui table and --once table/JSON outputs."
+      }
+    ]
+  },
+  "stages": [
+    { "label": "Sources" },
+    { "label": "Gate & Collect" },
+    { "label": "State & Enrich" },
+    { "label": "Persist & Order" },
+    { "label": "Outputs" }
+  ],
+  "nodes": [
+    {
+      "id": "os_net",
+      "type": "external",
+      "label": "Kernel & nmcli",
+      "sublabel": "ip -j, /sys, Wi-Fi",
+      "stage": 0,
+      "row": 0,
+      "tag": "OS read",
+      "sources": [
+        { "path": "src/net.rs", "line": 42, "end_line": 60, "label": "ip & sysfs" },
+        { "path": "src/net.rs", "line": 195, "end_line": 212, "label": "nmcli wifi" }
+      ]
+    },
+    {
+      "id": "lan_hosts",
+      "type": "external",
+      "label": "Home LAN Hosts",
+      "sublabel": "ICMP, TCP, UDP/137",
+      "stage": 0,
+      "row": 1,
+      "tag": "subnet",
+      "sources": [
+        { "path": "src/scan.rs", "line": 59, "end_line": 85, "label": "ICMP & TCP" },
+        { "path": "src/netbios.rs", "line": 71, "end_line": 84, "label": "NetBIOS 137" }
+      ]
+    },
+    {
+      "id": "local_files",
+      "type": "database",
+      "label": "Local Data Files",
+      "sublabel": "oui.txt & prior JSON",
+      "stage": 0,
+      "row": 2,
+      "tag": "startup",
+      "sources": [
+        { "path": "src/oui.rs", "line": 5, "end_line": 25, "label": "OUI file read" },
+        { "path": "src/store.rs", "line": 31, "end_line": 44, "label": "devices.json load" },
+        { "path": "src/config.rs", "line": 50, "end_line": 59, "label": "config.json load" }
+      ]
+    },
+    {
+      "id": "net_gate",
+      "type": "security",
+      "label": "Net & Lock Gate",
+      "sublabel": "NetInfo + NetworkId",
+      "stage": 1,
+      "row": 0,
+      "tag": "RFC 1918",
+      "sources": [
+        { "path": "src/net.rs", "line": 89, "end_line": 117, "label": "build() safety" },
+        { "path": "src/config.rs", "line": 20, "end_line": 28, "label": "NetworkId::matches" }
+      ]
+    },
+    {
+      "id": "sweep",
+      "type": "backend",
+      "label": "3-Phase Sweep",
+      "sublabel": "IP, RTT, via, ARP",
+      "stage": 1,
+      "row": 1,
+      "tag": "async",
+      "sources": [
+        { "path": "src/scan.rs", "line": 91, "end_line": 143, "label": "sweep()" }
+      ]
+    },
+    {
+      "id": "oui_store",
+      "type": "backend",
+      "label": "OUI & Baseline",
+      "sublabel": "vendor + 7d Known",
+      "stage": 1,
+      "row": 2,
+      "tag": "in-memory",
+      "sources": [
+        { "path": "src/oui.rs", "line": 17, "end_line": 51, "label": "vendor & is_random" },
+        { "path": "src/app.rs", "line": 177, "end_line": 217, "label": "load_known()" }
+      ]
+    },
+    {
+      "id": "trust_cfg",
+      "type": "security",
+      "label": "Trust Approval",
+      "sublabel": "Config::trust()",
+      "stage": 2,
+      "row": 0,
+      "tag": "on y key",
+      "sources": [
+        { "path": "src/app.rs", "line": 250, "end_line": 255, "label": "trust_current()" },
+        { "path": "src/config.rs", "line": 65, "end_line": 74, "label": "Config::trust" }
+      ]
+    },
+    {
+      "id": "app_merge",
+      "type": "backend",
+      "label": "App State Merge",
+      "sublabel": "Device map + tags",
+      "stage": 2,
+      "row": 1,
+      "tag": "BTreeMap",
+      "sources": [
+        { "path": "src/app.rs", "line": 306, "end_line": 337, "label": "set_mac & tags" },
+        { "path": "src/app.rs", "line": 382, "end_line": 451, "label": "finish_sweep()" }
+      ]
+    },
+    {
+      "id": "name_resolve",
+      "type": "backend",
+      "label": "Names & MAC Link",
+      "sublabel": "mDNS/NB/rDNS + link",
+      "stage": 2,
+      "row": 2,
+      "tag": "async",
+      "sources": [
+        { "path": "src/scan.rs", "line": 173, "end_line": 191, "label": "resolve_names()" },
+        { "path": "src/app.rs", "line": 456, "end_line": 489, "label": "link_by_hostname()" }
+      ]
+    },
+    {
+      "id": "config_json",
+      "type": "database",
+      "label": "config.json",
+      "sublabel": "trusted NetworkId",
+      "stage": 3,
+      "row": 0,
+      "tag": "~/.config",
+      "sources": [
+        { "path": "src/config.rs", "line": 51, "end_line": 74, "label": "config.json" }
+      ]
+    },
+    {
+      "id": "filter_sort",
+      "type": "backend",
+      "label": "Filter & Sort",
+      "sublabel": "order: Vec<Ipv4Addr>",
+      "stage": 3,
+      "row": 1,
+      "tag": "live view",
+      "sources": [
+        { "path": "src/app.rs", "line": 556, "end_line": 571, "label": "resort()" }
+      ]
+    },
+    {
+      "id": "devices_json",
+      "type": "database",
+      "label": "devices.json",
+      "sublabel": "Known map by MAC",
+      "stage": 3,
+      "row": 2,
+      "tag": "atomic tmp",
+      "sources": [
+        { "path": "src/store.rs", "line": 32, "end_line": 60, "label": "devices.json save" }
+      ]
+    },
+    {
+      "id": "tui_out",
+      "type": "frontend",
+      "label": "Ratatui TUI",
+      "sublabel": "table + port modal",
+      "stage": 4,
+      "row": 1,
+      "tag": "interactive",
+      "sources": [
+        { "path": "src/ui.rs", "line": 14, "end_line": 33, "label": "ui::draw()" }
+      ]
+    },
+    {
+      "id": "once_out",
+      "type": "frontend",
+      "label": "--once CLI",
+      "sublabel": "stdout table / JSON",
+      "stage": 4,
+      "row": 2,
+      "tag": "headless",
+      "sources": [
+        { "path": "src/once.rs", "line": 52, "end_line": 107, "label": "once::run output" }
+      ]
+    }
+  ],
+  "flows": [
+    { "id": "os-to-gate", "from": "os_net", "to": "net_gate", "label": "route/SSID/MAC", "variant": "security" },
+    { "id": "os-to-sweep", "from": "os_net", "to": "sweep", "label": "ARP neigh", "variant": "default" },
+    { "id": "lan-to-sweep", "from": "lan_hosts", "to": "sweep", "label": "ICMP/TCP RTT", "variant": "emphasis" },
+    { "id": "files-to-oui", "from": "local_files", "to": "oui_store", "label": "OUI + Known", "variant": "default" },
+    { "id": "gate-to-trust", "from": "net_gate", "to": "trust_cfg", "label": "user y trust", "variant": "security" },
+    { "id": "gate-to-sweep", "from": "net_gate", "to": "sweep", "label": "hosts if open", "variant": "security" },
+    { "id": "sweep-to-app", "from": "sweep", "to": "app_merge", "label": "HostUp + ARP", "variant": "emphasis" },
+    { "id": "oui-to-app", "from": "oui_store", "to": "app_merge", "label": "vendor + 7d", "variant": "default" },
+    { "id": "trust-to-cfg", "from": "trust_cfg", "to": "config_json", "label": "trusted JSON", "variant": "security" },
+    { "id": "app-to-names", "from": "app_merge", "to": "name_resolve", "label": "unnamed IPs", "variant": "dashed" },
+    { "id": "app-to-sort", "from": "app_merge", "to": "filter_sort", "label": "Device map", "variant": "emphasis" },
+    { "id": "app-to-store", "from": "app_merge", "to": "devices_json", "label": "Known map", "variant": "emphasis" },
+    { "id": "names-to-store", "from": "name_resolve", "to": "devices_json", "label": "name + MAC link", "variant": "dashed" },
+    { "id": "sort-to-tui", "from": "filter_sort", "to": "tui_out", "label": "ordered rows", "variant": "emphasis" },
+    { "id": "sort-to-once", "from": "filter_sort", "to": "once_out", "label": "Row JSON/table", "variant": "default" }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Identity & Tagging Rules",
+      "items": [
+        "Devices are indexed by IPv4 in memory and persisted by MAC address in devices.json",
+        "Locally administered MACs (first byte & 0x02 != 0) resolve to Private/random MAC and tag new?",
+        "First run with no devices.json builds a baseline so nothing is flagged NEW"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Policy & Trust Boundary",
+      "items": [
+        "Net & Lock Gate enforces RFC 1918 ranges and caps subnets larger than /22 to /24",
+        "config.json stores trusted NetworkId tuples (SSID, gateway IP, gateway MAC)",
+        "No host list enters the sweep stage while App.locked is true"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Persistence & Updates",
+      "items": [
+        "devices.json writes to devices.json.tmp then renames atomically to prevent corruption",
+        "Nicknames edited with n and resolved hostnames persist immediately without waiting for rescan",
+        "Remembered devices seen within 7 days load as offline rows on startup"
+      ]
+    }
+  ]
+}

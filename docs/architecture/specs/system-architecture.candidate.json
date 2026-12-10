@@ -1,0 +1,287 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "home_wifi_scanner System Architecture",
+    "locale": "en",
+    "output": ".archify/architecture-home-wifi-scanner-20261210-174200/system-architecture.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/minbanyartalahtaw/home_wifi_scanner.git",
+      "revision": "89494b5bea2a081d96e8cf1f3485a63bd3099492"
+    },
+    "views": [
+      {
+        "id": "safety-gate",
+        "label": "Safety & Home Lock",
+        "focus": ["main_loop", "net_detect", "home_lock", "os_net", "config_file"],
+        "note": "Detects default-route RFC 1918 subnet, narrows subnets wider than /22 to /24, and locks scanning until SSID + gateway MAC match config.json."
+      },
+      {
+        "id": "scan-discovery",
+        "label": "Sweep & Name Lookup",
+        "focus": ["main_loop", "scan_engine", "net_detect", "lan_hosts", "app_state", "devices_file"],
+        "note": "Runs unprivileged ICMP ping, TCP fallback, ARP merge, and mDNS/NetBIOS/rDNS resolution over an async mpsc event stream."
+      },
+      {
+        "id": "ui-and-cli",
+        "label": "TUI & One-Shot Modes",
+        "focus": ["user", "main_loop", "tui", "once_cli", "app_state"],
+        "note": "Shares App state and scan engine between the interactive Ratatui TUI and the --once table/JSON CLI."
+      }
+    ]
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "user",
+      "type": "external",
+      "label": "User Terminal",
+      "sublabel": "TUI keys or --once CLI",
+      "pos": [452, 40],
+      "size": [168, 60],
+      "sources": [
+        { "path": "src/main.rs", "line": 26, "end_line": 36, "label": "CLI flags" },
+        { "path": "src/main.rs", "line": 111, "end_line": 170, "label": "Key bindings" }
+      ]
+    },
+    {
+      "id": "main_loop",
+      "type": "backend",
+      "label": "CLI & Event Loop",
+      "sublabel": "main.rs · Tokio select!",
+      "pos": [452, 200],
+      "size": [168, 60],
+      "explanation": "Parses CLI options (--interval, --once, --json), performs initial network detection before entering raw terminal mode, and drives the Tokio select! loop coordinating rescans, 10s Wi-Fi refreshes, scan events, and terminal keys.",
+      "sources": [
+        { "path": "src/main.rs", "line": 39, "end_line": 55, "label": "Entry point" },
+        { "path": "src/main.rs", "line": 63, "end_line": 110, "label": "Tokio select loop" }
+      ]
+    },
+    {
+      "id": "tui",
+      "type": "frontend",
+      "label": "Ratatui TUI",
+      "sublabel": "ui.rs · table & modals",
+      "pos": [80, 200],
+      "size": [164, 60],
+      "explanation": "Renders the Wi-Fi/subnet header, sortable and filterable device table, status bar, home-network lock prompt, nickname/filter input box, and on-demand port scan modal.",
+      "sources": [
+        { "path": "src/ui.rs", "line": 14, "end_line": 33, "label": "Frame layout" },
+        { "path": "src/ui.rs", "line": 179, "end_line": 211, "label": "Device table" },
+        { "path": "src/ui.rs", "line": 238, "end_line": 298, "label": "Port scan modal" }
+      ]
+    },
+    {
+      "id": "once_cli",
+      "type": "frontend",
+      "label": "One-Shot Output",
+      "sublabel": "once.rs · table / JSON",
+      "pos": [828, 200],
+      "size": [164, 60],
+      "explanation": "Headless mode enabled by --once. Refuses to run on untrusted networks, executes one full sweep plus hostname resolution, and prints either a formatted table or --json rows to stdout.",
+      "sources": [
+        { "path": "src/once.rs", "line": 26, "end_line": 50, "label": "Lock check & sweep" },
+        { "path": "src/once.rs", "line": 73, "end_line": 107, "label": "JSON & table output" }
+      ]
+    },
+    {
+      "id": "net_detect",
+      "type": "security",
+      "label": "Network & Scope Gate",
+      "sublabel": "net.rs · RFC 1918 + /22",
+      "tag": "Safety gate",
+      "pos": [520, 520],
+      "size": [196, 72],
+      "explanation": "Inspects the default-route interface via iproute2 and nmcli, enforces RFC 1918 private addresses, narrows subnets larger than /22 to the local /24, and reads kernel ARP neighbour entries without sending packets.",
+      "sources": [
+        { "path": "src/net.rs", "line": 55, "end_line": 62, "label": "detect()" },
+        { "path": "src/net.rs", "line": 89, "end_line": 117, "label": "RFC 1918 & /22 cap" },
+        { "path": "src/net.rs", "line": 121, "end_line": 165, "label": "ARP & network_id" }
+      ]
+    },
+    {
+      "id": "home_lock",
+      "type": "security",
+      "label": "Home-Lock Config",
+      "sublabel": "config.rs · SSID + GW MAC",
+      "tag": "Trust lock",
+      "pos": [250, 520],
+      "size": [180, 72],
+      "explanation": "Matches current network identity by Wi-Fi SSID and gateway MAC (falling back to gateway IP when MAC is absent) against trusted entries in config.json. Prevents scanning on unfamiliar networks.",
+      "drilldowns": [
+        {
+          "href": "network-trust-lifecycle.html",
+          "label": "Home-Lock & Scan Lifecycle",
+          "diagram_type": "lifecycle"
+        }
+      ],
+      "sources": [
+        { "path": "src/config.rs", "line": 10, "end_line": 28, "label": "NetworkId::matches" },
+        { "path": "src/config.rs", "line": 50, "end_line": 74, "label": "Load & trust save" }
+      ]
+    },
+    {
+      "id": "app_state",
+      "type": "backend",
+      "label": "App State & Identity",
+      "sublabel": "app.rs · store.rs · oui.rs",
+      "pos": [100, 350],
+      "size": [196, 72],
+      "explanation": "Owns the in-memory device table, roles (ROUTER/YOU), NEW vs new? tagging, OUI vendor and randomized-MAC detection, hostname-based rotated-MAC linking, live filtering/sorting, and atomic device history persistence.",
+      "drilldowns": [
+        {
+          "href": "data-pipeline.html",
+          "label": "Device Identity & Data Pipeline",
+          "diagram_type": "dataflow"
+        },
+        {
+          "href": "network-trust-lifecycle.html",
+          "label": "Home-Lock & Scan Lifecycle",
+          "diagram_type": "lifecycle"
+        }
+      ],
+      "sources": [
+        { "path": "src/app.rs", "line": 339, "end_line": 451, "label": "Event handle & merge" },
+        { "path": "src/app.rs", "line": 456, "end_line": 489, "label": "Rotated MAC linking" },
+        { "path": "src/oui.rs", "line": 17, "end_line": 51, "label": "OUI & random MAC" }
+      ]
+    },
+    {
+      "id": "scan_engine",
+      "type": "backend",
+      "label": "Async Scan Engine",
+      "sublabel": "scan.rs · netbios.rs",
+      "pos": [822, 350],
+      "size": [176, 72],
+      "explanation": "Runs unprivileged 3-phase host sweeps (DGRAM ICMP ping, 9-port TCP fallback, ARP read), sequential per-host name resolution (mDNS, NetBIOS UDP/137, reverse DNS), and on-demand ~100-port TCP scans.",
+      "drilldowns": [
+        {
+          "href": "scan-sequence.html",
+          "label": "Async Scan & Enrichment Sequence",
+          "diagram_type": "sequence"
+        },
+        {
+          "href": "data-pipeline.html",
+          "label": "Device Identity & Data Pipeline",
+          "diagram_type": "dataflow"
+        }
+      ],
+      "sources": [
+        { "path": "src/scan.rs", "line": 91, "end_line": 143, "label": "3-phase sweep" },
+        { "path": "src/scan.rs", "line": 150, "end_line": 191, "label": "Name resolution" },
+        { "path": "src/netbios.rs", "line": 71, "end_line": 84, "label": "NetBIOS UDP 137" }
+      ]
+    },
+    {
+      "id": "os_net",
+      "type": "external",
+      "label": "Linux Network & OS",
+      "sublabel": "ip, nmcli, /sys, oui.txt",
+      "pos": [528, 710],
+      "size": [188, 60],
+      "explanation": "Host Linux interfaces used without root: ip -j for route/addr/neigh, nmcli for active Wi-Fi metadata, /sys/class/net/<iface>/address, /etc/hostname, and /usr/share/hwdata/oui.txt.",
+      "sources": [
+        { "path": "src/net.rs", "line": 42, "end_line": 60, "label": "ip & sysfs" },
+        { "path": "src/net.rs", "line": 195, "end_line": 212, "label": "nmcli wifi" },
+        { "path": "src/oui.rs", "line": 5, "end_line": 25, "label": "System OUI paths" }
+      ]
+    },
+    {
+      "id": "lan_hosts",
+      "type": "external",
+      "label": "Home LAN Devices",
+      "sublabel": "ICMP, TCP, UDP/137, mDNS",
+      "pos": [824, 710],
+      "size": [172, 60],
+      "explanation": "Local subnet targets probed only after home-lock approval via DGRAM ICMP echo, TCP connect probes, NetBIOS NBSTAT queries (UDP 137), avahi mDNS, and reverse DNS.",
+      "sources": [
+        { "path": "src/scan.rs", "line": 15, "end_line": 23, "label": "Probe ports & timeouts" },
+        { "path": "src/scan.rs", "line": 222, "end_line": 242, "label": "On-demand port scan" }
+      ]
+    },
+    {
+      "id": "config_file",
+      "type": "database",
+      "label": "Trusted Config",
+      "sublabel": "~/.config/.../config.json",
+      "pos": [300, 710],
+      "size": [180, 60],
+      "explanation": "Persists approved home NetworkId records (SSID, gateway IP, gateway MAC) via Config::load and Config::trust.",
+      "sources": [
+        { "path": "src/config.rs", "line": 50, "end_line": 74, "label": "config.json I/O" }
+      ]
+    },
+    {
+      "id": "devices_file",
+      "type": "database",
+      "label": "Device History",
+      "sublabel": "~/.local/share/.../devices.json",
+      "pos": [40, 710],
+      "size": [216, 60],
+      "explanation": "Persists remembered devices keyed by MAC address (first_seen, last_seen, last_ip, hostname, vendor, nickname) using atomic write-to-.tmp and rename.",
+      "sources": [
+        { "path": "src/store.rs", "line": 31, "end_line": 60, "label": "Atomic devices.json I/O" }
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "home_wifi_scanner Process (Rust / Tokio, unprivileged)",
+      "wraps": ["main_loop", "tui", "once_cli", "net_detect", "home_lock", "app_state", "scan_engine"]
+    },
+    {
+      "kind": "security-group",
+      "label": "Local-Only Safety & Trust Gate",
+      "wraps": ["net_detect", "home_lock"]
+    }
+  ],
+  "connections": [
+    { "id": "user-to-main", "from": "user", "to": "main_loop", "label": "CLI / keys", "variant": "emphasis" },
+    { "id": "main-to-tui", "from": "main_loop", "to": "tui", "label": "draw frame" },
+    { "id": "main-to-once", "from": "main_loop", "to": "once_cli", "label": "if --once", "variant": "dashed" },
+    { "id": "main-to-net", "from": "main_loop", "to": "net_detect", "label": "detect / re-check", "variant": "security" },
+    { "id": "main-to-app", "from": "main_loop", "to": "app_state", "label": "handle events", "variant": "emphasis" },
+    { "id": "main-to-scan", "from": "main_loop", "to": "scan_engine", "label": "spawn if unlocked", "variant": "emphasis" },
+    { "id": "scan-to-main", "from": "scan_engine", "to": "main_loop", "label": "mpsc::Event", "variant": "dashed" },
+    { "id": "once-to-scan", "from": "once_cli", "to": "scan_engine", "label": "1 sweep + names", "variant": "dashed" },
+    { "id": "app-to-lock", "from": "app_state", "to": "home_lock", "label": "check / trust", "variant": "security" },
+    { "id": "lock-to-cfg", "from": "home_lock", "to": "config_file", "label": "read / write JSON", "variant": "security" },
+    { "id": "app-to-store", "from": "app_state", "to": "devices_file", "label": "atomic save" },
+    { "id": "net-to-os", "from": "net_detect", "to": "os_net", "label": "ip -j, nmcli, /sys" },
+    { "id": "scan-to-net", "from": "scan_engine", "to": "net_detect", "label": "ARP table", "variant": "dashed" },
+    { "id": "scan-to-lan", "from": "scan_engine", "to": "lan_hosts", "label": "ICMP / TCP / NBSTAT", "variant": "emphasis" }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "Zero-Root Safety Model",
+      "items": [
+        "Refuses non-RFC 1918 public IPs and caps subnets wider than /22 to the local /24",
+        "Blocks all probes until SSID + gateway MAC match a trusted entry in config.json",
+        "Re-checks network identity before every rescan and immediately re-locks on Wi-Fi change"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Async Unprivileged Probing",
+      "items": [
+        "Phase 1: DGRAM ICMP ping (1024 concurrent) via surge-ping without root privileges",
+        "Phase 2 & 3: 9-port TCP fallback for silent hosts, then kernel ARP neighbour table merge",
+        "Post-sweep name lookup runs mDNS (avahi) -> NetBIOS (UDP 137) -> reverse DNS"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "State & Linked Drilldowns",
+      "items": [
+        "Click Scan Engine to open the Async Scan Sequence or Data Pipeline diagrams",
+        "Click Home-Lock Config or App State to inspect the Trust Lifecycle or Data Pipeline",
+        "Rotated random phone MACs are linked to prior history via matching hostnames"
+      ]
+    }
+  ]
+}
