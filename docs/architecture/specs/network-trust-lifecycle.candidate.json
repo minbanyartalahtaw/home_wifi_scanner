@@ -1,0 +1,212 @@
+{
+  "schema_version": 3,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "Home-Network Lock & Scanner Lifecycle",
+    "locale": "en",
+    "output": ".archify/architecture-home-wifi-scanner-20261210-174200/network-trust-lifecycle.html",
+    "parentHref": "system-architecture.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/minbanyartalahtaw/home_wifi_scanner.git",
+      "revision": "89494b5bea2a081d96e8cf1f3485a63bd3099492"
+    },
+    "views": [
+      {
+        "id": "home-lock",
+        "label": "Home-Lock Gate",
+        "focus": ["detecting", "refused", "trust_check", "locked", "once_aborted"],
+        "note": "Refuses non-private subnets at startup and blocks all network traffic until the current SSID + gateway MAC are trusted."
+      },
+      {
+        "id": "scan-loop",
+        "label": "Rescan & Re-Check Loop",
+        "focus": ["detecting", "trust_check", "sweeping", "resolving", "idle_trusted"],
+        "note": "Every timer tick or manual r rescan re-detects the network before probing so switching Wi-Fi re-locks automatically."
+      },
+      {
+        "id": "port-modal",
+        "label": "On-Demand Port Scan",
+        "focus": ["idle_trusted", "port_scan", "exited"],
+        "note": "Port scanning is strictly user-initiated on one selected device and aborted on Esc/Enter/q."
+      }
+    ]
+  },
+  "mainPath": ["detecting", "trust_check", "sweeping", "resolving", "idle_trusted"],
+  "states": [
+    {
+      "id": "detecting",
+      "type": "start",
+      "label": "Detect Net",
+      "sublabel": "ip route + /sys",
+      "tag": "safety",
+      "step": "01",
+      "explanation": "Runs net::detect() and net::network_id() to find the default-route interface, check RFC 1918 private addressing, cap subnets > /22 to /24, and read SSID and gateway MAC.",
+      "sources": [
+        { "path": "src/main.rs", "line": 42, "end_line": 44, "label": "Startup detect" },
+        { "path": "src/net.rs", "line": 55, "end_line": 62, "label": "net::detect()" }
+      ]
+    },
+    {
+      "id": "trust_check",
+      "type": "decision",
+      "label": "Trust Gate",
+      "sublabel": "SSID + GW MAC",
+      "tag": "lock",
+      "step": "02",
+      "explanation": "Checks config.is_trusted(&net_id) at startup and whenever network_changed() detects a different subnet or network identity.",
+      "sources": [
+        { "path": "src/app.rs", "line": 143, "end_line": 143, "label": "Initial lock" },
+        { "path": "src/app.rs", "line": 259, "end_line": 273, "label": "network_changed()" },
+        { "path": "src/config.rs", "line": 20, "end_line": 28, "label": "NetworkId::matches" }
+      ]
+    },
+    {
+      "id": "sweeping",
+      "type": "active",
+      "label": "Sweep LAN",
+      "sublabel": "ICMP/TCP/ARP",
+      "tag": "probing",
+      "step": "03",
+      "explanation": "Executes 3-phase unprivileged subnet sweep (1024 concurrent ICMP pings, 9-port TCP fallback for silent hosts, kernel ARP table read) and persists Known devices.",
+      "sources": [
+        { "path": "src/main.rs", "line": 87, "end_line": 90, "label": "start_sweep()" },
+        { "path": "src/scan.rs", "line": 91, "end_line": 143, "label": "scan::sweep()" }
+      ]
+    },
+    {
+      "id": "resolving",
+      "type": "active",
+      "label": "Resolve Names",
+      "sublabel": "mDNS/NB/rDNS",
+      "tag": "enrich",
+      "step": "04",
+      "explanation": "Concurrently resolves hostnames for unnamed online devices, links rotated random MACs by matching hostname, and saves updated records to devices.json.",
+      "sources": [
+        { "path": "src/scan.rs", "line": 173, "end_line": 191, "label": "resolve_names()" },
+        { "path": "src/app.rs", "line": 344, "end_line": 356, "label": "Hostname & save" }
+      ]
+    },
+    {
+      "id": "idle_trusted",
+      "type": "waiting",
+      "label": "Idle",
+      "sublabel": "timer / keys",
+      "tag": "TUI",
+      "step": "05",
+      "explanation": "Interactive TUI waits for the rescan interval (default 60s), manual r rescan, filter/sort/nickname edits, or Enter port check. Runtime detect() failures set a warning and stay idle.",
+      "sources": [
+        { "path": "src/main.rs", "line": 71, "end_line": 86, "label": "rescan_due loop" },
+        { "path": "src/main.rs", "line": 145, "end_line": 168, "label": "TUI commands" }
+      ]
+    },
+    {
+      "id": "refused",
+      "type": "failure",
+      "label": "Startup Refused",
+      "sublabel": "public IP / no route",
+      "tag": "terminal",
+      "sources": [
+        { "path": "src/net.rs", "line": 96, "end_line": 101, "label": "RFC 1918 guard" }
+      ]
+    },
+    {
+      "id": "locked",
+      "type": "waiting",
+      "label": "Locked",
+      "sublabel": "zero packets sent",
+      "tag": "approval",
+      "explanation": "App.locked is true: rescan_due() returns false and the TUI displays the home-network approval dialog requiring explicit y confirmation.",
+      "sources": [
+        { "path": "src/app.rs", "line": 243, "end_line": 255, "label": "rescan_due & trust" },
+        { "path": "src/ui.rs", "line": 56, "end_line": 78, "label": "Lock dialog" }
+      ]
+    },
+    {
+      "id": "once_aborted",
+      "type": "failure",
+      "label": "--once Refused",
+      "sublabel": "approve in TUI first",
+      "tag": "terminal",
+      "sources": [
+        { "path": "src/once.rs", "line": 27, "end_line": 34, "label": "--once lock bail" }
+      ]
+    },
+    {
+      "id": "once_done",
+      "type": "success",
+      "label": "--once Printed",
+      "sublabel": "table or JSON stdout",
+      "tag": "terminal",
+      "sources": [
+        { "path": "src/once.rs", "line": 73, "end_line": 107, "label": "stdout exit" }
+      ]
+    },
+    {
+      "id": "port_scan",
+      "type": "active",
+      "label": "Port Scanning",
+      "sublabel": "TCP ~100 ports (1 host)",
+      "tag": "on-demand",
+      "sources": [
+        { "path": "src/main.rs", "line": 133, "end_line": 144, "label": "Close / abort" },
+        { "path": "src/main.rs", "line": 162, "end_line": 167, "label": "Enter spawns scan" }
+      ]
+    },
+    {
+      "id": "exited",
+      "type": "neutral",
+      "label": "Exited",
+      "sublabel": "terminal restored",
+      "tag": "terminal",
+      "sources": [
+        { "path": "src/main.rs", "line": 51, "end_line": 54, "label": "ratatui::restore" }
+      ]
+    }
+  ],
+  "transitions": [
+    { "id": "detect-ok", "from": "detecting", "to": "trust_check", "label": "private IP", "variant": "emphasis" },
+    { "id": "detect-fail", "from": "detecting", "to": "refused", "label": "public IP / err", "variant": "security" },
+    { "id": "trust-pass", "from": "trust_check", "to": "sweeping", "label": "home", "variant": "emphasis" },
+    { "id": "trust-lock", "from": "trust_check", "to": "locked", "label": "untrusted", "variant": "security" },
+    { "id": "lock-approve", "from": "locked", "to": "sweeping", "label": "y: save config", "variant": "emphasis" },
+    { "id": "lock-once-fail", "from": "locked", "to": "once_aborted", "label": "--once mode", "variant": "security" },
+    { "id": "lock-quit", "from": "locked", "to": "exited", "label": "n / q" },
+    { "id": "sweep-to-names", "from": "sweeping", "to": "resolving", "label": "ARP done", "variant": "emphasis" },
+    { "id": "names-to-once", "from": "resolving", "to": "once_done", "label": "--once mode", "variant": "emphasis" },
+    { "id": "names-to-idle", "from": "resolving", "to": "idle_trusted", "label": "TUI" },
+    { "id": "idle-rescan", "from": "idle_trusted", "to": "detecting", "label": "interval / r", "variant": "security" },
+    { "id": "idle-ports", "from": "idle_trusted", "to": "port_scan", "label": "Enter on host", "variant": "dashed" },
+    { "id": "ports-close", "from": "port_scan", "to": "idle_trusted", "label": "Esc / done" },
+    { "id": "idle-quit", "from": "idle_trusted", "to": "exited", "label": "q / Ctrl+C" }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "Mandatory Re-Verification",
+      "items": [
+        "Every rescan loop passes back through Detecting Net + Home-Lock Gate before probing",
+        "If Wi-Fi changes to an untrusted network, devices clear and App.locked flips back to true",
+        "Runtime detect() errors during rescan set a warning banner and defer the next attempt"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Two Run Modes, One Guard",
+      "items": [
+        "TUI mode allows approving a new home network with y, writing NetworkId to config.json",
+        "--once mode never prompts; it exits with an error if the current network is not already trusted",
+        "Non-private IPv4 addresses fail before ratatui::init() so errors print cleanly to stderr"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Scoped Port Inspection",
+      "items": [
+        "Port Scanning only starts on Enter for the currently selected host IP",
+        "Closing the detail panel via Esc, Enter, or q calls JoinHandle::abort() immediately",
+        "Background sweeps and port scans share the same mpsc::Event stream"
+      ]
+    }
+  ]
+}
